@@ -1,5 +1,5 @@
 import { DOC } from './types.ts'
-import type { Adjustment, Doc, DocType, Expense, Item, Mode, Party, Payment, State, Transfer } from './types.ts'
+import type { Transport, Adjustment, Doc, DocType, Expense, Item, Mode, Party, Payment, State, Transfer } from './types.ts'
 import { calc, calcBill } from './calc.ts'
 import { fyOf, qtyText, uid } from './util.ts'
 
@@ -111,11 +111,23 @@ const receiptNo = (s: State, dir: 'in' | 'out') => {
   return p + (Math.max(0, ...s.payments.filter(x => x.dir === dir).map(x => x.number.startsWith(p) ? Number(x.number.slice(p.length)) || 0 : 0)) + 1)
 }
 
+/** Blank details are dropped, so a bill without transport stores nothing. */
+const tidy = (t?: Transport): Transport | undefined => {
+  if (!t) return undefined
+  const c = { ...t, vehicle: t.vehicle.trim(), lr: t.lr.trim(), bundles: t.bundles.trim() }
+  return c.name || c.vehicle || c.lr || c.bundles ? c : undefined
+}
+export function setTransport(s: State, id: string, t?: Transport): State {
+  const d = s.docs.find(x => x.id === id)
+  if (!d || d.cancelled) throw new Error('This was cancelled, so it cannot be changed.')
+  return { ...s, docs: put(s.docs, { ...d, transport: tidy(t) }) }
+}
+
 export type Draft = Omit<Doc, 'id' | 'seq' | 'fy' | 'number' | 'series' | 'convertedTo' | 'cancelled'> & { id?: string }
 
 export function saveDoc(s: State, draft: Draft, pay: { amount: number; mode: Mode }): { state: State; doc: Doc } {
   const old = draft.id ? s.docs.find(d => d.id === draft.id) : undefined
-  if (old?.cancelled) throw new Error('A cancelled document cannot be edited.')
+  if (old?.cancelled) throw new Error('This was cancelled, so it cannot be changed.')
   if (!draft.date) throw new Error('Choose a date.')
   if (!draft.lines.length) throw new Error('Add at least one item.')
   for (const l of draft.lines) {
@@ -131,10 +143,10 @@ export function saveDoc(s: State, draft: Draft, pay: { amount: number; mode: Mod
 
   const total = calcBill(draft).total
   const paid = old ? s.payments.filter(p => p.docId === old.id).reduce((a, p) => a + p.amount, 0) : 0
-  if (old && paid && old.partyId !== draft.partyId) throw new Error('Payments are recorded against this bill, so its party cannot be changed.')
+  if (old && paid && old.partyId !== draft.partyId) throw new Error('Payments are recorded against this bill, so the name on it cannot be changed.')
   if (pay.amount < 0) throw new Error('The amount cannot be negative.')
   if (kind.pay && paid + pay.amount > total) throw new Error(paid ? 'Payments already recorded are more than the new total.' : 'The amount paid is more than the total.')
-  if (kind.pay && !draft.partyId && paid + pay.amount !== total) throw new Error('Walk-in bills must be settled in full. Choose a customer to give credit.')
+  if (kind.pay && !draft.partyId && paid + pay.amount !== total) throw new Error('A cash customer must pay in full. To let someone pay later, choose their name.')
 
   if (draft.linkedId && (draft.type === 'saleReturn' || draft.type === 'purchaseReturn')) {
     const src = s.docs.find(d => d.id === draft.linkedId)
@@ -152,8 +164,8 @@ export function saveDoc(s: State, draft: Draft, pay: { amount: number; mode: Mod
   }
 
   const doc: Doc = old
-    ? { ...old, ...draft, id: old.id }
-    : { ...draft, id: uid(), ...nextNumber(s, draft.type, draft.date), convertedTo: '', cancelled: false }
+    ? { ...old, ...draft, id: old.id, transport: tidy(draft.transport) }
+    : { ...draft, transport: tidy(draft.transport), id: uid(), ...nextNumber(s, draft.type, draft.date), convertedTo: '', cancelled: false }
   let next: State = { ...s, docs: put(s.docs, doc) }
   if (!old && doc.linkedId) next.docs = next.docs.map(d => d.id === doc.linkedId && !DOC[d.type].pay ? { ...d, convertedTo: doc.id } : d)
   if (kind.pay && pay.amount > 0)
@@ -170,7 +182,7 @@ export function saveDoc(s: State, draft: Draft, pay: { amount: number; mode: Mod
 export function cancelDoc(s: State, id: string): State {
   const d = s.docs.find(x => x.id === id)!
   if (s.docs.some(x => x.linkedId === id && !x.cancelled && (x.type === 'saleReturn' || x.type === 'purchaseReturn')))
-    throw new Error('A credit or debit note was issued against this bill. Cancel that first.')
+    throw new Error('Goods were returned on this bill. Cancel that return first.')
   return {
     ...s,
     docs: s.docs.map(x => x.id === id ? { ...x, cancelled: true } : x.convertedTo === id ? { ...x, convertedTo: '' } : x),
@@ -182,12 +194,12 @@ export function addPayment(s: State, p: Omit<Payment, 'id' | 'number' | 'partyNa
   if (!(p.amount > 0)) throw new Error('Enter an amount above zero.')
   if (!p.date) throw new Error('Choose a date.')
   const party = s.parties.find(x => x.id === p.partyId)
-  if (!party) throw new Error('Choose a party.')
-  if (p.docId && p.amount > (derive(s).due.get(p.docId) ?? 0)) throw new Error('That is more than the balance due on this bill.')
+  if (!party) throw new Error('Choose a name.')
+  if (p.docId && p.amount > (derive(s).due.get(p.docId) ?? 0)) throw new Error('That is more than what is left to pay on this bill.')
   return { ...s, payments: [...s.payments, { ...p, id: uid(), number: receiptNo(s, p.dir), partyName: party.name }] }
 }
 export function deletePayment(s: State, id: string): State {
-  if (!s.payments.find(p => p.id === id)?.partyId) throw new Error('This payment settles a walk-in bill. Cancel the bill instead.')
+  if (!s.payments.find(p => p.id === id)?.partyId) throw new Error('This payment is part of a cash bill. Cancel the bill instead.')
   return { ...s, payments: s.payments.filter(p => p.id !== id) }
 }
 
@@ -196,7 +208,7 @@ export function saveParty(s: State, p: Party): State {
   return { ...s, parties: put(s.parties, { ...p, name: p.name.trim() }) }
 }
 export function deleteParty(s: State, id: string): State {
-  if (s.docs.some(d => d.partyId === id) || s.payments.some(p => p.partyId === id)) throw new Error('This party has transactions, so it cannot be deleted.')
+  if (s.docs.some(d => d.partyId === id) || s.payments.some(p => p.partyId === id)) throw new Error('This name has bills or payments, so it cannot be deleted.')
   return { ...s, parties: s.parties.filter(p => p.id !== id) }
 }
 export function saveItem(s: State, i: Item): State {
@@ -233,11 +245,11 @@ export function partyLedger(s: State, p: Party): LedgerRow[] {
   const rows: Omit<LedgerRow, 'balance'>[] = []
   for (const d of s.docs) if (d.partyId === p.id && !d.cancelled && DOC[d.type].pay) {
     const t = calc(d).total, dr = d.type === 'sale' || d.type === 'purchaseReturn'
-    rows.push({ date: d.date, label: `${DOC[d.type].label} ${d.number}`, href: `#/doc/${d.id}`, debit: dr ? t : 0, credit: dr ? 0 : t })
+    rows.push({ date: d.date, label: `${DOC[d.type].simple} ${d.number}`, href: `#/doc/${d.id}`, debit: dr ? t : 0, credit: dr ? 0 : t })
   }
   for (const x of s.payments) if (x.partyId === p.id)
-    rows.push({ date: x.date, label: `${x.dir === 'in' ? 'Payment received' : 'Payment made'} ${x.number} (${x.mode})`, href: '', debit: x.dir === 'out' ? x.amount : 0, credit: x.dir === 'in' ? x.amount : 0 })
+    rows.push({ date: x.date, label: `${x.dir === 'in' ? 'Money received' : 'Money paid'} ${x.number} (${x.mode})`, href: '', debit: x.dir === 'out' ? x.amount : 0, credit: x.dir === 'in' ? x.amount : 0 })
   rows.sort((a, b) => a.date.localeCompare(b.date))
   let bal = p.opening
-  return [{ date: '', label: 'Opening balance', href: '', debit: Math.max(0, bal), credit: Math.max(0, -bal), balance: bal }, ...rows.map(r => ({ ...r, balance: (bal += r.debit - r.credit) }))]
+  return [{ date: '', label: 'Old balance', href: '', debit: Math.max(0, bal), credit: Math.max(0, -bal), balance: bal }, ...rows.map(r => ({ ...r, balance: (bal += r.debit - r.credit) }))]
 }

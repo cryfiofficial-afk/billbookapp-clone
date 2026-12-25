@@ -1,66 +1,90 @@
 import { useState } from 'react'
-import { MessageCircle, Pencil, Plus } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpFromLine, MessageCircle, Pencil, Phone, Plus } from 'lucide-react'
 import { useStore } from '../store.ts'
-import { Empty, Field, Modal, NumInput, Page, SearchBox, Seg, act, go } from '../ui.tsx'
-import type { Party } from '../domain/types.ts'
+import { Choice, Empty, Field, Fold, Form, Group, Modal, NumInput, Page, SearchBox, Seg, act, go } from '../ui.tsx'
+import type { Business, Party } from '../domain/types.ts'
 import { deleteParty, derive, partyLedger, saveParty } from '../domain/ledger.ts'
-import { STATES, money, niceDate, num, uid, validGstin } from '../domain/util.ts'
+import { STATES, money, niceDate, uid, validGstin } from '../domain/util.ts'
 import { PaymentForm } from './Money.tsx'
 
 export const waLink = (phone: string, text: string) => { const p = phone.replace(/\D/g, ''); return `https://wa.me/${p.length === 10 ? '91' + p : p}?text=${encodeURIComponent(text)}` }
+export const remind = (b: Business, name: string, due: number) => `Hello ${name}, this is a reminder from ${b.name}. Your balance is ${money(due)}.${b.upi ? ` You can pay by UPI to ${b.upi}.` : ''} Thank you.`
 
 export function PartyForm({ party, kind = 'customer', name = '', onClose, onSaved }: { party?: Party; kind?: Party['kind']; name?: string; onClose: () => void; onSaved?: (id: string) => void }) {
   const s = useStore()
   const [p, set] = useState<Party>(party ?? { id: uid(), name, kind, phone: '', gstin: '', address: '', state: s.business!.state, opening: 0 })
   const [owes, setOwes] = useState(p.opening ? p.opening > 0 : p.kind === 'customer')
   const up = (x: Partial<Party>) => set({ ...p, ...x })
-  const bad = !!p.gstin && !validGstin(p.gstin)
-  return <Modal title={party ? 'Edit party' : p.kind === 'customer' ? 'New customer' : 'New supplier'} onClose={onClose}>
-    <form onSubmit={e => { e.preventDefault(); if (bad) return; const v = { ...p, opening: Math.abs(p.opening) * (owes ? 1 : -1) }; if (act(x => saveParty(x, v), 'Party saved')) { onSaved?.(p.id); onClose() } }}>
+  const carrier = p.kind === 'transporter'
+  // A transporter ID has 15 characters too, but not always the GSTIN pattern.
+  const bad = !!p.gstin && (carrier ? p.gstin.length !== 15 : !validGstin(p.gstin))
+  return <Modal title={party ? `Change ${party.name}` : carrier ? 'New transporter' : p.kind === 'customer' ? 'New customer' : 'New supplier'} onClose={onClose}>
+    <Form onSave={() => { if (bad) return; const v = { ...p, opening: carrier ? 0 : Math.abs(p.opening) * (owes ? 1 : -1) }; if (act(x => saveParty(x, v), `${p.name.trim()} saved`)) { onSaved?.(p.id); onClose() } }}>
       <div className="grid">
-        <Field label="Type" wide><Seg label="Type" value={p.kind} options={[['customer', 'Customer'], ['supplier', 'Supplier']]} onChange={v => { up({ kind: v }); if (!p.opening) setOwes(v === 'customer') }} /></Field>
-        <Field label="Name" wide><input required autoFocus value={p.name} onChange={e => up({ name: e.target.value })} /></Field>
-        <Field label="Phone"><input type="tel" value={p.phone} onChange={e => up({ phone: e.target.value })} /></Field>
-        <Field label="GSTIN" error={bad && p.gstin.length >= 15 ? 'This GSTIN is not valid. Check each character.' : bad ? 'A GSTIN has 15 characters.' : undefined}><input maxLength={15} value={p.gstin} onChange={e => { const g = e.target.value.toUpperCase().trim(); up({ gstin: g, ...(validGstin(g) ? { state: g.slice(0, 2) } : {}) }) }} /></Field>
-        <Field label="State" hint="Decides CGST and SGST, or IGST" wide><StateSelect value={p.state} onChange={v => up({ state: v })} /></Field>
+        {!carrier && <Group label="This person" wide><Seg label="This person" value={p.kind} options={[['customer', 'Buys from us'], ['supplier', 'Sells to us']]} onChange={v => { up({ kind: v }); if (!p.opening) setOwes(v === 'customer') }} /></Group>}
+        <Field label="Name" wide><input required autoFocus autoComplete="off" value={p.name} onChange={e => up({ name: e.target.value })} /></Field>
+        <Field label="Phone number" hint={carrier ? undefined : 'To send bills on WhatsApp'}><input inputMode="tel" autoComplete="off" value={p.phone} onChange={e => up({ phone: e.target.value })} /></Field>
+        <Field label={carrier ? 'GST number or transporter ID' : 'GST number (GSTIN)'} hint="Leave empty if they have none" error={bad && p.gstin.length >= 15 ? 'This number is not correct. Check each letter.' : bad ? `Type all 15 letters and numbers (${p.gstin.length} so far)` : undefined}><input maxLength={15} autoComplete="off" autoCapitalize="characters" value={p.gstin} onChange={e => { const g = e.target.value.toUpperCase().trim(); up({ gstin: g, ...(validGstin(g) ? { state: g.slice(0, 2) } : {}) }) }} /></Field>
         <Field label="Address" wide><textarea rows={2} value={p.address} onChange={e => up({ address: e.target.value })} /></Field>
-        <Field label="Opening balance (₹)"><NumInput moneyValue value={Math.abs(p.opening)} onChange={v => up({ opening: Math.abs(v) })} /></Field>
-        <Field label="Who owes whom"><select value={owes ? '1' : '0'} onChange={e => setOwes(e.target.value === '1')}><option value="1">They owe me</option><option value="0">I owe them</option></select></Field>
+        {!carrier && <Group label="State" wide><StateSelect value={p.state} onChange={v => up({ state: v })} /></Group>}
       </div>
-      <div className="modal-foot">{party && <button type="button" className="btn danger" onClick={() => { if (act(x => deleteParty(x, p.id), 'Party deleted')) { onClose(); go('/parties') } }}>Delete</button>}<button className="btn primary">Save party</button></div>
-    </form>
+      {!carrier && <Fold title="Old balance" about="Money pending from before you used Galla" open={!!p.opening}><div className="grid">
+        <Field label="Old balance"><NumInput moneyValue value={Math.abs(p.opening)} onChange={v => up({ opening: Math.abs(v) })} /></Field>
+        <Group label="Who has to pay?"><Seg label="Who has to pay?" value={owes ? '1' : '0'} options={[['1', 'They pay us'], ['0', 'We pay them']]} onChange={v => setOwes(v === '1')} /></Group></div></Fold>}
+      <div className="modal-foot">{party && <button type="button" className="btn danger" onClick={() => { if (act(x => deleteParty(x, p.id), 'Deleted')) { onClose(); go(carrier ? '/parties/transporter' : '/parties') } }}>Delete</button>}<button className="btn primary">Save</button></div>
+    </Form>
   </Modal>
 }
-export const StateSelect = ({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) =>
-  <select value={value} disabled={disabled} onChange={e => onChange(e.target.value)}>{Object.entries(STATES).sort((a, b) => a[1].localeCompare(b[1])).map(([c, n]) => <option key={c} value={c}>{n} ({c})</option>)}</select>
+const STATE_LIST = Object.entries(STATES).sort((a, b) => a[1].localeCompare(b[1])).map(([c, n]) => [c, n] as [string, string])
+export const StateSelect = ({ value, onChange, disabled, label = 'State' }: { value: string; onChange: (v: string) => void; disabled?: boolean; label?: string }) => <Choice label={label} value={value} disabled={disabled} options={STATE_LIST} onChange={onChange} />
 
-export const Balance = ({ v }: { v: number }) => <span className="bal"><b className={v > 0 ? 'in' : v < 0 ? 'out' : ''}>{money(Math.abs(v))}</b><small>{v > 0 ? 'To collect' : v < 0 ? 'To pay' : 'Settled'}</small></span>
+export const Balance = ({ v }: { v: number }) => <span className="bal"><b className={v > 0 ? 'in' : v < 0 ? 'out' : ''}>{money(Math.abs(v))}</b><small>{v > 0 ? 'They have to pay' : v < 0 ? 'We have to pay' : 'Nothing pending'}</small></span>
 
-export function Parties() {
+type Show = 'all' | 'customer' | 'supplier' | 'owe' | 'pay'
+export function Parties({ show = '' }: { show?: string }) {
   const s = useStore(), bal = derive(s).balance
-  const [q, setQ] = useState(''), [f, setF] = useState<'all' | 'customer' | 'supplier'>('all'), [add, setAdd] = useState(false)
-  const list = s.parties.filter(p => (f === 'all' || p.kind === f) && `${p.name} ${p.phone} ${p.gstin}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => a.name.localeCompare(b.name))
-  return <Page title="Parties" actions={<button className="btn primary" onClick={() => setAdd(true)}><Plus />New party</button>}>
-    <div className="filters"><SearchBox value={q} onChange={setQ} label="Search name, phone or GSTIN" /><Seg label="Show" value={f} options={[['all', 'All'], ['customer', 'Customers'], ['supplier', 'Suppliers']]} onChange={setF} /></div>
-    <section className="card">{list.length ? <ul className="rows">{list.map(p => <li key={p.id}><a href={`#/party/${p.id}`}><span>{p.name}<small>{[p.kind === 'customer' ? 'Customer' : 'Supplier', p.phone, p.gstin].filter(Boolean).join(', ')}</small></span><Balance v={bal.get(p.id) ?? 0} /></a></li>)}</ul>
-      : s.parties.length ? <Empty title="No matches" text="Try a shorter name or another filter." /> : <Empty title="No parties yet" text="Add the customers you sell to and the suppliers you buy from." />}</section>
-    {add && <PartyForm kind={f === 'supplier' ? 'supplier' : 'customer'} onClose={() => setAdd(false)} />}
+  const [q, setQ] = useState(''), [f, setF] = useState<Show>(show === 'owe' || show === 'pay' ? show : 'all'), [add, setAdd] = useState(false)
+  const of = (p: Party) => bal.get(p.id) ?? 0, fits = (p: Party) => p.kind !== 'transporter' && (f === 'all' || (f === 'owe' ? of(p) > 0 : f === 'pay' ? of(p) < 0 : p.kind === f))
+  const list = s.parties.filter(p => fits(p) && `${p.name} ${p.phone} ${p.gstin}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => f === 'owe' || f === 'pay' ? Math.abs(of(b)) - Math.abs(of(a)) : a.name.localeCompare(b.name))
+  const OPTS: [Show, string][] = [['all', 'All'], ['owe', 'You will get'], ['pay', 'You have to pay'], ['customer', 'Customers'], ['supplier', 'Suppliers']]
+  if (show === 'transporter') return <Transporters />
+  const any = s.parties.some(p => p.kind !== 'transporter')
+  return <Page title="People" sub="Your customers and suppliers" actions={<button className="btn primary" onClick={() => setAdd(true)}><Plus />Add person</button>}>
+    {any && <><SearchBox value={q} onChange={setQ} label="Find by name or phone" /><div className="chips">{OPTS.map(([v, l]) => <button key={v} aria-pressed={f === v} onClick={() => setF(v)}>{l}</button>)}</div></>}
+    <section className="card">{list.length ? <ul className="rows">{list.map(p => <li key={p.id}><a href={`#/party/${p.id}`}><span>{p.name}<small>{[p.kind === 'customer' ? 'Customer' : 'Supplier', p.phone].filter(Boolean).join(', ')}</small></span><Balance v={of(p)} /></a></li>)}</ul>
+      : any ? <Empty title="Nobody found" text="Try a shorter name, or press All." /> : <Empty title="Nobody here yet" text="Add the customers you sell to and the suppliers you buy from." />}</section>
+    {add && <PartyForm kind={f === 'supplier' || f === 'pay' ? 'supplier' : 'customer'} onClose={() => setAdd(false)} />}
+  </Page>
+}
+
+function Transporters() {
+  const s = useStore(), [q, setQ] = useState(''), [add, setAdd] = useState(false), all = s.parties.filter(p => p.kind === 'transporter')
+  const list = all.filter(p => `${p.name} ${p.phone}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => a.name.localeCompare(b.name)), sent = (id: string) => s.docs.filter(d => !d.cancelled && d.transport?.id === id).length
+  return <Page title="Transporters" sub="Lorry services that carry your goods" actions={<button className="btn primary" onClick={() => setAdd(true)}><Plus />Add transporter</button>}>
+    {all.length > 0 && <SearchBox value={q} onChange={setQ} label="Find by name or phone" />}
+    <section className="card">{list.length ? <ul className="rows">{list.map(p => <li key={p.id}><a href={`#/party/${p.id}`}><span>{p.name}<small>{p.phone || 'No phone number'}</small></span><span className="bal"><b>{sent(p.id)}</b><small>{sent(p.id) === 1 ? 'bill' : 'bills'}</small></span></a></li>)}</ul>
+      : all.length ? <Empty title="Nobody found" text="Try a shorter name." /> : <Empty title="No transporters yet" text="Add the lorry services you use. Then choose them on a bill." />}</section>
+    {add && <PartyForm kind="transporter" onClose={() => setAdd(false)} />}
+  </Page>
+}
+export function TransporterPage({ party: p }: { party: Party }) {
+  const s = useStore(), [edit, setEdit] = useState(false), docs = s.docs.filter(d => !d.cancelled && d.transport?.id === p.id).sort((a, b) => b.date.localeCompare(a.date))
+  return <Page title={p.name} sub={[p.phone, p.gstin && `ID ${p.gstin}`, p.address].filter(Boolean).join(', ')} back="#/parties/transporter" actions={<>{p.phone && <a className="btn" href={`tel:${p.phone}`}><Phone />Call</a>}<button className="btn" onClick={() => setEdit(true)}><Pencil />Change details</button></>}>
+    <section className="card"><h2>Goods sent with them</h2>{docs.length ? <ul className="rows">{docs.map(d => <li key={d.id}><a href={`#/doc/${d.id}`}><span>{d.partyName}<small>{[niceDate(d.date), d.number].join(', ')}</small></span><span className="bal"><b>{d.transport!.lr ? `LR ${d.transport!.lr}` : 'No LR number'}</b>{d.transport!.bundles && <small>{d.transport!.bundles} bundles</small>}</span></a></li>)}</ul> : <Empty title="Nothing yet" text="Choose this transporter on a bill, and it will show here." />}</section>
+    {edit && <PartyForm party={p} onClose={() => setEdit(false)} />}
   </Page>
 }
 
 export function PartyPage({ party: p }: { party: Party }) {
-  const s = useStore(), bal = derive(s).balance.get(p.id) ?? 0, rows = partyLedger(s, p)
+  const s = useStore(), bal = derive(s).balance.get(p.id) ?? 0, rows = partyLedger(s, p).filter(r => r.debit || r.credit).reverse()
   const [edit, setEdit] = useState(false), [pay, setPay] = useState<'in' | 'out' | null>(null)
-  const b = s.business!
-  const msg = `Hello ${p.name}, this is a reminder from ${b.name}. Your balance due is ${money(bal)}.${b.upi ? ` You can pay by UPI to ${b.upi}.` : ''} Thank you.`
-  return <Page title={p.name} back="#/parties" actions={<>
-    <button className="btn" onClick={() => setEdit(true)}><Pencil />Edit</button>
-    <button className="btn" onClick={() => setPay('in')}>Receive payment</button><button className="btn" onClick={() => setPay('out')}>Make payment</button>
-    <a className="btn primary" href={`#/new/${p.kind === 'customer' ? 'sale' : 'purchase'}?party=${p.id}`}><Plus />{p.kind === 'customer' ? 'New invoice' : 'Add purchase'}</a></>}>
-    <section className="card summary"><Balance v={bal} /><p>{[p.phone, p.gstin && `GSTIN ${p.gstin}`, p.address, STATES[p.state]].filter(Boolean).join(' · ')}</p>
-      {bal > 0 && <a className="btn" target="_blank" rel="noreferrer" href={waLink(p.phone, msg)}><MessageCircle />Send WhatsApp reminder</a>}</section>
-    <section className="card"><h2>Ledger</h2><div className="scroll"><table><thead><tr><th>Date</th><th>Details</th><th className="r">Debit</th><th className="r">Credit</th><th className="r">Balance</th></tr></thead>
-      <tbody>{rows.map((r, i) => <tr key={i}><td>{niceDate(r.date)}</td><td>{r.href ? <a className="link" href={r.href}>{r.label}</a> : r.label}</td><td className="r">{r.debit ? num(r.debit) : ''}</td><td className="r">{r.credit ? num(r.credit) : ''}</td><td className="r">{num(Math.abs(r.balance))} {r.balance > 0 ? 'Dr' : r.balance < 0 ? 'Cr' : ''}</td></tr>)}</tbody></table></div></section>
+  const b = s.business!, buys = p.kind === 'customer'
+  const pays = [<button key="in" className="btn" onClick={() => setPay('in')}><ArrowDownToLine />Money received</button>, <button key="out" className="btn" onClick={() => setPay('out')}><ArrowUpFromLine />Money paid</button>]
+  return <Page title={p.name} sub={[p.phone, p.gstin && `GST ${p.gstin}`, p.address, STATES[p.state]].filter(Boolean).join(', ')} back="#/parties" actions={<button className="btn" onClick={() => setEdit(true)}><Pencil />Change details</button>}>
+    <section className="card summary"><Balance v={bal} />{bal > 0 && <a className="btn wa" target="_blank" rel="noreferrer" href={waLink(p.phone, remind(b, p.name, bal))}><MessageCircle />Remind on WhatsApp</a>}</section>
+    <div className="doc-acts"><a className="btn primary" href={`#/new/${buys ? 'sale' : 'purchase'}?party=${p.id}`}><Plus />{buys ? 'Make a bill' : 'Goods bought'}</a>{buys ? pays : pays.reverse()}</div>
+    <section className="card"><h2>All bills and payments</h2>{rows.length ? <ul className="rows">{rows.map((r, i) => { const t = <><span>{r.label}<small>{[niceDate(r.date), r.balance > 0 ? `after this, they had to pay ${money(r.balance)}` : r.balance < 0 ? `after this, we had to pay ${money(-r.balance)}` : 'after this, nothing pending'].filter(Boolean).join(', ')}</small></span><span className="bal"><b className={r.debit ? 'out' : 'in'}>{money(r.debit || r.credit)}</b><small>{r.debit ? 'We gave' : 'We got'}</small></span></>
+      return <li key={i}>{r.href ? <a href={r.href}>{t}</a> : t}</li> })}</ul> : <Empty title="Nothing yet" text="Bills and payments with this person will show here." />}</section>
     {edit && <PartyForm party={p} onClose={() => setEdit(false)} />}{pay && <PaymentForm dir={pay} partyId={p.id} onClose={() => setPay(null)} />}
   </Page>
 }

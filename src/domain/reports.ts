@@ -148,7 +148,7 @@ function itemProfit(s: State, a: string, b: string): Table[] {
 function outstanding(s: State, _a: string, b: string): Table[] {
   const d = derive(s)
   return (['sale', 'purchase'] as const).map(t => sumCols({
-    title: t === 'sale' ? 'Unpaid sales invoices' : 'Unpaid purchase bills', note: 'As of now. Opening balances are listed under Parties.',
+    title: t === 'sale' ? 'Unpaid sales invoices' : 'Unpaid purchase bills', note: 'As of now. Opening balances are listed under People.',
     cols: [T('Party'), T('Phone'), T('Number'), T('Date'), N('Days old'), M('Total'), M('Balance due')],
     rows: s.docs.filter(x => x.type === t && (d.due.get(x.id) ?? 0) > 0).sort((x, y) => x.date.localeCompare(y.date)).map(x => [x.partyName, x.partyPhone, x.number, niceDate(x.date), Math.max(0, daysBetween(x.date, b)), calc(x).total, d.due.get(x.id)!]),
   }))
@@ -166,15 +166,15 @@ function daybook(s: State, a: string, b: string): Table[] {
 
 export interface Report { id: string; name: string; about: string; run: (s: State, from: string, to: string) => Table[]; gst?: boolean; asOfNow?: boolean }
 export const REPORTS: Report[] = [
-  { id: 'pnl', name: 'Profit and loss', about: 'What you earned after costs', run: pnl },
-  { id: 'sales', name: 'Sales register', about: 'Every invoice and credit note', run: register('sale') },
-  { id: 'purchases', name: 'Purchase register', about: 'Every bill and debit note', run: register('purchase') },
-  { id: 'gstr1', name: 'GSTR-1', about: 'Outward supplies for your return', run: gstr1, gst: true },
-  { id: 'gstr3b', name: 'GSTR-3B', about: 'Tax collected and credit available', run: gstr3b, gst: true },
-  { id: 'outstanding', name: 'Outstanding bills', about: 'Who has not paid, and for how long', run: outstanding, asOfNow: true },
-  { id: 'stock', name: 'Stock summary', about: 'Quantity and value on hand', run: s => stock(s), asOfNow: true },
-  { id: 'items', name: 'Profit by item', about: 'Which items make you money', run: itemProfit },
-  { id: 'daybook', name: 'Day book', about: 'Everything, in date order', run: daybook },
+  { id: 'pnl', name: 'Profit', about: 'How much you earned after all costs', run: pnl },
+  { id: 'sales', name: 'All sales', about: 'Every bill you made, with GST', run: register('sale') },
+  { id: 'purchases', name: 'All purchases', about: 'Every purchase you entered, with GST', run: register('purchase') },
+  { id: 'gstr1', name: 'GSTR-1', about: 'Sales details for the monthly GST return', run: gstr1, gst: true },
+  { id: 'gstr3b', name: 'GSTR-3B', about: 'GST you collected and GST you already paid', run: gstr3b, gst: true },
+  { id: 'outstanding', name: 'Who has not paid', about: 'Unpaid bills and how late they are', run: outstanding, asOfNow: true },
+  { id: 'stock', name: 'Stock in shop', about: 'How much you have and what it is worth', run: s => stock(s), asOfNow: true },
+  { id: 'items', name: 'Best items', about: 'Which items earn you the most', run: itemProfit },
+  { id: 'daybook', name: 'Day by day', about: 'Everything that happened, by date', run: daybook },
 ]
 
 export function toCsv(tables: Table[]) {

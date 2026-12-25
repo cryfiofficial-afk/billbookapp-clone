@@ -1,6 +1,7 @@
 // Caches the app itself so billing works with no internet. Your data is not here; it lives in IndexedDB.
-const CACHE = 'galla-v2'
-const links = (text, re) => [...text.matchAll(re)].map(m => m[1])
+const CACHE = 'galla-v8'
+// Each address once: addAll fails on a repeated one, and then nothing works offline.
+const links = (text, re) => [...new Set([...text.matchAll(re)].map(m => m[1]))]
 self.addEventListener('install', e => e.waitUntil((async () => {
   const c = await caches.open(CACHE)
   const res = await fetch('/', { cache: 'reload' })
@@ -10,7 +11,7 @@ self.addEventListener('install', e => e.waitUntil((async () => {
   await c.addAll(assets)
   for (const css of assets.filter(a => a.endsWith('.css'))) {
     const text = await (await c.match(css)).text()
-    await c.addAll([...new Set(links(text, /url\(([^)'"]+\.woff2)\)/g))])
+    await c.addAll(links(text, /url\(([^)'"]+\.woff2)\)/g))
   }
   self.skipWaiting()
 })()))

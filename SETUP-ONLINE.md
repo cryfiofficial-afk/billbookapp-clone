@@ -25,4 +25,4 @@ You do this once. It takes a free Supabase account (the database) and a free Net
 ## Good to know
 - Each device or browser you sign in on has its own bill series: the first uses 001, the next B001, then C001. Clearing browser data makes it a new device.
 - If two people edit the same bill at the same time, the first one to sync is kept and the other person is told.
-- Check Supabase's current free plan limits. Free projects can be paused when unused, and may have no automatic backups, so keep downloading a backup from Settings every week.
+- Check Supabase's current free plan limits. Free projects can be paused when unused, and may have no automatic backups, so keep pressing **Save a copy now** in Settings every week.

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { emptyState } from '../src/domain/types.ts'
 import type { Item, Line, Party, State } from '../src/domain/types.ts'
 import { calc, calcBill, calcLine } from '../src/domain/calc.ts'
-import { addPayment, addTransfer, cancelDoc, deleteParty, derive, nextNumber, partyLedger, removeItem, saveDoc, saveItem } from '../src/domain/ledger.ts'
+import { addPayment, addTransfer, cancelDoc, deleteParty, derive, nextNumber, partyLedger, removeItem, saveDoc, saveItem, setTransport } from '../src/domain/ledger.ts'
 import type { Draft } from '../src/domain/ledger.ts'
 import { REPORTS, profit, toCsv } from '../src/domain/reports.ts'
 import { demoState, newBusiness } from '../src/domain/demo.ts'
@@ -29,6 +29,15 @@ test('tax: exclusive, inclusive, inter-state, discounts', () => {
   assert.equal(calcLine(line({ inclusive: true }), 0, false, false).total, 10000)
   const r = calcBill({ lines: [line({ rate: 9999, gst: 0 })], disc: 0, taxed: true, interstate: false, roundOff: true })
   assert.equal(r.total, 10000); assert.equal(r.roundOff, 1)
+})
+
+test('transport details: kept, added later, blank ones dropped, money untouched', () => {
+  const t = { id: 't', name: 'Lorry', gstin: '', vehicle: ' TN47 ', lr: '', bundles: '' }
+  const a = bill(base(), { transport: t }); assert.equal(a.doc.transport?.vehicle, 'TN47')
+  const later = setTransport(a.state, a.doc.id, { ...t, lr: '991', bundles: '4' }); assert.equal(later.docs[0].transport?.lr, '991')
+  assert.deepEqual(derive(later).balance, derive(a.state).balance)
+  assert.equal(setTransport(later, a.doc.id, { id: '', name: '', gstin: '', vehicle: ' ', lr: '', bundles: '' }).docs[0].transport, undefined)
+  assert.throws(() => setTransport(cancelDoc(later, a.doc.id), a.doc.id, t), /cancelled/)
 })
 
 test('sale and purchase move stock, balance and cash', () => {
@@ -63,7 +72,7 @@ test('credit notes: stock, due, limits', () => {
   const r = bill(a.state, back)
   assert.equal(derive(r.state).stock.get('i'), 9); assert.equal(derive(r.state).due.get(a.doc.id), 11800)
   assert.throws(() => bill(r.state, { ...back, lines: [line({ qty: 2 })] }), /Only 1 PCS/)
-  assert.throws(() => cancelDoc(r.state, a.doc.id), /credit or debit note/)
+  assert.throws(() => cancelDoc(r.state, a.doc.id), /Goods were returned/)
   const refunded = bill(a.state, back, 11800)
   assert.equal(derive(refunded.state).due.get(a.doc.id), 23600)
   assert.equal(derive(refunded.state).balance.get('c'), 23600)
@@ -71,7 +80,7 @@ test('credit notes: stock, due, limits', () => {
 
 test('walk-in and overpayment rules', () => {
   const w = { partyId: '', partyName: 'Walk-in' }
-  assert.throws(() => bill(base(), w, 5000), /settled in full/)
+  assert.throws(() => bill(base(), w, 5000), /pay in full/)
   const s = bill(base(), w, 11800); assert.equal(derive(s.state).cash, 11800)
   assert.equal(derive(cancelDoc(s.state, s.doc.id)).cash, 0)
   assert.throws(() => bill(base(), {}, 11801), /more than the total/)
@@ -91,7 +100,7 @@ test('editing: number stays, payments guard totals and party', () => {
   const e = saveDoc(a.state, { ...draft({ lines: [line({ qty: 2 })] }), id: a.doc.id }, none)
   assert.equal(e.doc.number, a.doc.number); assert.equal(derive(e.state).due.get(a.doc.id), 11800); assert.equal(derive(e.state).stock.get('i'), 8)
   assert.throws(() => saveDoc(a.state, { ...draft({ lines: [line({ rate: 100 })] }), id: a.doc.id }, none), /more than the new total/)
-  assert.throws(() => saveDoc(a.state, { ...draft({ partyId: 's' }), id: a.doc.id }, none), /party cannot be changed/)
+  assert.throws(() => saveDoc(a.state, { ...draft({ partyId: 's' }), id: a.doc.id }, none), /name on it cannot be changed/)
   assert.throws(() => saveDoc(a.state, { ...draft({ date: '2025-06-01' }), id: a.doc.id }, none), /financial year/)
 })
 
@@ -103,7 +112,7 @@ test('quotation converts once, and reopens if the invoice is cancelled', () => {
 
 test('records in use are protected', () => {
   const s = bill(base()).state
-  assert.throws(() => deleteParty(s, 'c'), /transactions/)
+  assert.throws(() => deleteParty(s, 'c'), /bills or payments/)
   assert.equal(removeItem(s, 'i').items[0].archived, true)
   assert.throws(() => saveItem(s, { ...item, id: 'x', sku: 's1' }), /already uses/)
   const t = derive(addTransfer({ ...s, business: { ...s.business!, openingCash: 500 } }, { date: '2026-06-01', kind: 'deposit', amount: 300, note: '' }))

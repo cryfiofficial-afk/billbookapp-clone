@@ -6,7 +6,7 @@ import { addDays, gstinCheckDigit, today, uid } from './util.ts'
 
 export const newBusiness = (): Business => ({
   name: '', phone: '', email: '', address: '', state: '33', gstin: '', reg: 'unregistered', upi: '', bank: '',
-  terms: 'Goods once sold will not be taken back.\nPlease pay by the due date.', signatory: '', startNo: 1, dueDays: 15, openingCash: 0, openingBank: 0, theme: 'petrol',
+  terms: 'Goods once sold will not be taken back.\nPlease pay by the due date.', signatory: '', startNo: 1, dueDays: 15, openingCash: 0, openingBank: 0, theme: 'ink',
 })
 
 /** An invented home textile shop with six months of trade. The GSTINs only pass the checksum; they belong to nobody we know of. */
@@ -18,6 +18,7 @@ export function demoState(): State {
     party('Meera Furnishings', 'customer', '33', g('33BBBBB1111B1Z'), 450000), party('Kaveri Home Store', 'customer', '33', g('33CCCCC2222C1Z')),
     party('Malabar Linen House', 'customer', '32', g('32DDDDD3333D1Z')), party('Asha Raman', 'customer', '33'), party('Selvam Stores', 'customer', '33'),
     party('Sample Weaving Unit', 'supplier', '33', g('33EEEEE4444E1Z')), party('Sample Yarn Traders', 'supplier', '29', g('29FFFFF5555F1Z'), -800000),
+    party('Sample Roadways', 'transporter', '33'),
   ]
   const item = (name: string, sku: string, hsn: string, unit: string, category: string, buy: number, sell: number, stock: number, low: number): Item =>
     ({ id: uid(), name, sku, hsn, unit, category, gst: 5, kind: 'product', purchasePrice: buy * 100, salePrice: sell * 100, inclusive: true, openingStock: stock, lowStock: low, archived: false })
@@ -34,7 +35,7 @@ export function demoState(): State {
   const make = (type: 'sale' | 'purchase' | 'quote', date: string, p: Party | null, n: number, scale: number, paid: number) => {
     const chosen = new Map(Array.from({ length: n }, () => { const i = s.items[rnd(type === 'purchase' ? 8 : 9)]; return [i.id, i] }))
     const d = {
-      type, date, dueDate: addDays(date, 15), partyId: p?.id ?? '', partyName: p?.name ?? 'Walk-in customer', partyPhone: '', partyGstin: p?.gstin ?? '', partyAddress: '',
+      type, date, dueDate: addDays(date, 15), partyId: p?.id ?? '', partyName: p?.name ?? 'Cash customer', partyPhone: '', partyGstin: p?.gstin ?? '', partyAddress: '',
       stateCode: p?.state ?? '33', interstate: !!p && p.state !== '33', taxed: true, disc: 0, roundOff: true, notes: '', refNo: '', linkedId: '',
       lines: [...chosen.values()].map(i => ({ itemId: i.id, name: i.name, hsn: i.hsn, unit: i.unit, gst: i.gst, disc: 0, cost: i.purchasePrice, inclusive: type !== 'purchase', rate: type === 'purchase' ? i.purchasePrice : i.salePrice, qty: i.kind === 'service' ? 1 : (1 + rnd(scale)) * (i.unit === 'MTR' ? 5 : 1) })),
     }
