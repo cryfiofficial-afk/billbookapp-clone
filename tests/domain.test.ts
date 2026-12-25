@@ -1,0 +1,138 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { emptyState } from '../src/domain/types.ts'
+import type { Item, Line, Party, State } from '../src/domain/types.ts'
+import { calc, calcBill, calcLine } from '../src/domain/calc.ts'
+import { addPayment, addTransfer, cancelDoc, deleteParty, derive, nextNumber, partyLedger, removeItem, saveDoc, saveItem } from '../src/domain/ledger.ts'
+import type { Draft } from '../src/domain/ledger.ts'
+import { REPORTS, profit, toCsv } from '../src/domain/reports.ts'
+import { demoState, newBusiness } from '../src/domain/demo.ts'
+import { fyOf, inWords, money, today, validGstin } from '../src/domain/util.ts'
+
+const line = (o: Partial<Line> = {}): Line => ({ itemId: 'i', name: 'Soap', hsn: '3401', unit: 'PCS', qty: 1, rate: 10000, inclusive: false, disc: 0, gst: 18, cost: 6000, ...o })
+const cust: Party = { id: 'c', name: 'Cust', kind: 'customer', phone: '', gstin: '', address: '', state: '27', opening: 0 }
+const supp: Party = { ...cust, id: 's', name: 'Supp', kind: 'supplier' }
+const item: Item = { id: 'i', name: 'Soap', kind: 'product', sku: 'S1', hsn: '3401', unit: 'PCS', category: '', gst: 18, salePrice: 10000, inclusive: false, purchasePrice: 6000, openingStock: 10, lowStock: 2, archived: false }
+const base = (c: Partial<Party> = {}): State => ({ ...emptyState(), business: { ...newBusiness(), reg: 'regular' }, parties: [{ ...cust, ...c }, supp], items: [item] })
+const draft = (o: Partial<Draft> = {}): Draft => ({ type: 'sale', date: '2026-06-01', dueDate: '2026-06-15', partyId: 'c', partyName: 'Cust', partyPhone: '', partyGstin: '', partyAddress: '', stateCode: '27', interstate: false, taxed: true, lines: [line()], disc: 0, roundOff: false, notes: '', refNo: '', linkedId: '', ...o })
+const none = { amount: 0, mode: 'Cash' as const }
+const bill = (s: State, o: Partial<Draft> = {}, amount = 0) => saveDoc(s, draft(o), { amount, mode: 'Cash' })
+
+test('tax: exclusive, inclusive, inter-state, discounts', () => {
+  assert.deepEqual(calcLine(line(), 0, true, false), { taxable: 10000, cgst: 900, sgst: 900, igst: 0, tax: 1800, total: 11800, gst: 18 })
+  assert.equal(calcLine(line(), 0, true, true).igst, 1800)
+  for (const rate of [9999, 10001, 33333, 12345, 1]) for (const gst of [5, 18, 40]) {
+    const c = calcLine(line({ rate, gst, inclusive: true }), 0, true, false)
+    assert.equal(c.total, rate); assert.equal(c.cgst, c.sgst)
+  }
+  assert.equal(calcLine(line({ disc: 10 }), 10, true, false).taxable, 8100)
+  assert.equal(calcLine(line({ inclusive: true }), 0, false, false).total, 10000)
+  const r = calcBill({ lines: [line({ rate: 9999, gst: 0 })], disc: 0, taxed: true, interstate: false, roundOff: true })
+  assert.equal(r.total, 10000); assert.equal(r.roundOff, 1)
+})
+
+test('sale and purchase move stock, balance and cash', () => {
+  let s = bill(base(), { lines: [line({ qty: 3 })] }, 10000).state
+  let d = derive(s)
+  assert.equal(d.stock.get('i'), 7); assert.equal(d.balance.get('c'), 25400); assert.equal(d.cash, 10000)
+  s = bill(s, { type: 'purchase', partyId: 's', partyName: 'Supp', lines: [line({ qty: 5, rate: 7000 })] }).state
+  d = derive(s)
+  assert.equal(d.stock.get('i'), 12); assert.equal(d.balance.get('s'), -41300); assert.equal(s.items[0].purchasePrice, 7000)
+  assert.equal(derive(bill(s, { type: 'quote' }).state).stock.get('i'), 12)
+})
+
+test('on-account money settles opening balance, then oldest bills', () => {
+  let s = base({ opening: 100000 })
+  const a = bill(s, { roundOff: true }); const b = bill(a.state, { date: '2026-06-05' }); s = b.state
+  s = addPayment(s, { dir: 'in', date: '2026-06-10', partyId: 'c', amount: 115000, mode: 'UPI', note: '', docId: '' })
+  assert.equal(derive(s).due.get(a.doc.id), 0); assert.equal(derive(s).due.get(b.doc.id), 8600)
+  assert.equal(derive(s).balance.get('c'), 8600); assert.equal(derive(s).bank, 115000)
+})
+
+test('an advance or a negative opening balance pays a new bill; a refunded advance does not', () => {
+  const o = bill(base({ opening: -5000 })); assert.equal(derive(o.state).due.get(o.doc.id), 6800)
+  let s = addPayment(base(), { dir: 'in', date: '2026-05-01', partyId: 'c', amount: 11800, mode: 'Cash', note: '', docId: '' })
+  const a = bill(s); assert.equal(derive(a.state).due.get(a.doc.id), 0)
+  s = addPayment(s, { dir: 'out', date: '2026-05-02', partyId: 'c', amount: 11800, mode: 'Cash', note: '', docId: '' })
+  const b = bill(s); assert.equal(derive(b.state).due.get(b.doc.id), 11800)
+})
+
+test('credit notes: stock, due, limits', () => {
+  const a = bill(base(), { lines: [line({ qty: 2 })] })
+  const back = { type: 'saleReturn' as const, linkedId: a.doc.id }
+  const r = bill(a.state, back)
+  assert.equal(derive(r.state).stock.get('i'), 9); assert.equal(derive(r.state).due.get(a.doc.id), 11800)
+  assert.throws(() => bill(r.state, { ...back, lines: [line({ qty: 2 })] }), /Only 1 PCS/)
+  assert.throws(() => cancelDoc(r.state, a.doc.id), /credit or debit note/)
+  const refunded = bill(a.state, back, 11800)
+  assert.equal(derive(refunded.state).due.get(a.doc.id), 23600)
+  assert.equal(derive(refunded.state).balance.get('c'), 23600)
+})
+
+test('walk-in and overpayment rules', () => {
+  const w = { partyId: '', partyName: 'Walk-in' }
+  assert.throws(() => bill(base(), w, 5000), /settled in full/)
+  const s = bill(base(), w, 11800); assert.equal(derive(s.state).cash, 11800)
+  assert.equal(derive(cancelDoc(s.state, s.doc.id)).cash, 0)
+  assert.throws(() => bill(base(), {}, 11801), /more than the total/)
+  assert.throws(() => bill(base(), { type: 'purchase', partyId: '' }), /supplier/)
+})
+
+test('cancel keeps the number and the money', () => {
+  const a = bill(base(), {}, 11800), s = cancelDoc(a.state, a.doc.id)
+  assert.equal(derive(s).stock.get('i'), 10); assert.equal(derive(s).balance.get('c'), -11800)
+  assert.equal(nextNumber(s, 'sale', '2026-06-02').number, 'INV/26-27/002')
+  assert.equal(nextNumber(s, 'sale', '2027-04-01').number, 'INV/27-28/001')
+  assert.throws(() => saveDoc(s, { ...draft(), id: a.doc.id }, none), /cancelled/)
+})
+
+test('editing: number stays, payments guard totals and party', () => {
+  const a = bill(base(), {}, 11800)
+  const e = saveDoc(a.state, { ...draft({ lines: [line({ qty: 2 })] }), id: a.doc.id }, none)
+  assert.equal(e.doc.number, a.doc.number); assert.equal(derive(e.state).due.get(a.doc.id), 11800); assert.equal(derive(e.state).stock.get('i'), 8)
+  assert.throws(() => saveDoc(a.state, { ...draft({ lines: [line({ rate: 100 })] }), id: a.doc.id }, none), /more than the new total/)
+  assert.throws(() => saveDoc(a.state, { ...draft({ partyId: 's' }), id: a.doc.id }, none), /party cannot be changed/)
+  assert.throws(() => saveDoc(a.state, { ...draft({ date: '2025-06-01' }), id: a.doc.id }, none), /financial year/)
+})
+
+test('quotation converts once, and reopens if the invoice is cancelled', () => {
+  const q = bill(base(), { type: 'quote' }), i = bill(q.state, { linkedId: q.doc.id })
+  assert.equal(i.state.docs[0].convertedTo, i.doc.id)
+  assert.equal(cancelDoc(i.state, i.doc.id).docs[0].convertedTo, '')
+})
+
+test('records in use are protected', () => {
+  const s = bill(base()).state
+  assert.throws(() => deleteParty(s, 'c'), /transactions/)
+  assert.equal(removeItem(s, 'i').items[0].archived, true)
+  assert.throws(() => saveItem(s, { ...item, id: 'x', sku: 's1' }), /already uses/)
+  const t = derive(addTransfer({ ...s, business: { ...s.business!, openingCash: 500 } }, { date: '2026-06-01', kind: 'deposit', amount: 300, note: '' }))
+  assert.equal(t.cash, 200); assert.equal(t.bank, 300)
+})
+
+test('profit uses the cost on the day of sale', () => {
+  let s = bill(base(), { lines: [line({ qty: 2 })] }).state
+  s = { ...s, items: [{ ...item, purchasePrice: 9900 }], expenses: [{ id: 'e', date: '2026-06-01', category: 'Rent', amount: 1000, mode: 'Cash', note: '' }] }
+  const p = profit(s, '2026-04-01', '2027-03-31')
+  assert.equal(p.gross, 8000); assert.equal(p.net, 7000)
+})
+
+test('sample business reconciles across every report', () => {
+  const s = demoState(), d = derive(s), all = ['2000-01-01', '2099-12-31'] as const
+  for (const p of s.parties) assert.equal(partyLedger(s, p).at(-1)!.balance, d.balance.get(p.id), p.name)
+  const net = s.docs.reduce((a, x) => a + (x.type === 'sale' ? calc(x).tax : x.type === 'saleReturn' ? -calc(x).tax : 0), 0)
+  const tax = (id: string, i: number) => { const r = REPORTS.find(x => x.id === id)!.run(s, ...all)[i]; return r.cols.reduce((a, c, k) => a + (/GST$/.test(c.label) && c.type === 'money' ? r.rows.reduce((b, y) => b + (y[k] as number), 0) : 0), 0) }
+  assert.equal(tax('gstr1', 0) + tax('gstr1', 1) + tax('gstr1', 2) - tax('gstr1', 3), net)
+  assert.equal(tax('gstr1', 5), net); assert.equal(tax('gstr3b', 0), net)
+  for (const r of REPORTS) for (const t of r.run(s, ...all)) for (const row of t.rows) assert.equal(row.length, t.cols.length, t.title)
+  assert.ok([...d.stock].every(([id, q]) => q >= 0 || s.items.find(i => i.id === id)!.kind === 'service'), 'sample stock is never negative')
+  assert.ok([...d.due.values()].every(v => v >= 0))
+  assert.ok(s.docs.length > 60 && s.docs.every(x => x.date <= today()))
+})
+
+test('formats and safety', () => {
+  assert.equal(inWords(12345678), 'Rupees One Lakh Twenty Three Thousand Four Hundred Fifty Six and Seventy Eight Paise Only')
+  assert.equal(money(1234567800), '₹1,23,45,678'); assert.equal(fyOf('2027-03-31'), '26-27')
+  assert.ok(validGstin('27AAPFU0939F1ZV')); assert.ok(!validGstin('27AAPFU0939F1ZW'))
+  assert.match(toCsv([{ title: 't', cols: [{ label: 'n' }], rows: [['=1+1']] }]), /'=1\+1/)
+})

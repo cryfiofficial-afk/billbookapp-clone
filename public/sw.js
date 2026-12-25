@@ -1,0 +1,26 @@
+// Caches the app itself so billing works with no internet. Your data is not here; it lives in IndexedDB.
+const CACHE = 'galla-v2'
+const links = (text, re) => [...text.matchAll(re)].map(m => m[1])
+self.addEventListener('install', e => e.waitUntil((async () => {
+  const c = await caches.open(CACHE)
+  const res = await fetch('/', { cache: 'reload' })
+  const html = await res.clone().text()
+  await c.put('/', res)
+  const assets = links(html, /(?:src|href)="(\/[^"]+)"/g)
+  await c.addAll(assets)
+  for (const css of assets.filter(a => a.endsWith('.css'))) {
+    const text = await (await c.match(css)).text()
+    await c.addAll([...new Set(links(text, /url\(([^)'"]+\.woff2)\)/g))])
+  }
+  self.skipWaiting()
+})()))
+self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('galla-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())))
+self.addEventListener('fetch', e => {
+  const u = new URL(e.request.url)
+  if (e.request.method !== 'GET' || u.origin !== location.origin) return
+  if (e.request.mode === 'navigate') {
+    e.respondWith(fetch(e.request).then(r => { if (r.ok) { const k = r.clone(); caches.open(CACHE).then(c => c.put('/', k)) } return r }).catch(() => caches.match('/', { ignoreVary: true })))
+    return
+  }
+  e.respondWith(caches.match(e.request, { ignoreVary: true }).then(hit => hit || fetch(e.request).then(r => { if (r.ok && u.pathname.startsWith('/assets/')) { const k = r.clone(); caches.open(CACHE).then(c => c.put(e.request, k)) } return r })))
+})
