@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { CLOUD, hasCloud } from './config.ts'
 import { getMeta, getState, onCommit, setBoth } from './store.ts'
 import { emptyState } from './domain/types.ts'
-import { isSample, newMeta, syncOnce, uploadAll } from './domain/sync.ts'
+import { isSample, newMeta, syncOnce, uploadAll, wired } from './domain/sync.ts'
 import type { Api, PushReply, Row } from './domain/sync.ts'
 import { uid } from './domain/util.ts'
 
@@ -19,7 +19,7 @@ async function call<T>(fn: string, args: object): Promise<T> {
   if (error) throw error
   return data as T
 }
-const api: Api = { pull: s => call<Row[]>('galla_pull', { p_since: s }), push: c => call<PushReply[]>('galla_push', { p_changes: c }) }
+const api: Api = wired({ pull: s => call<Row[]>('galla_pull', { p_since: s }), push: c => call<PushReply[]>('galla_push', { p_changes: c }) })
 
 let running = false, again = false, timer = 0
 let onLost: (names: string[]) => void = () => {}

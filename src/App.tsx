@@ -1,28 +1,27 @@
 import { Fragment, useEffect, useState } from 'react'
-import { BarChart3, Home as HomeIcon, LayoutGrid, Package, Plus, ReceiptIndianRupee, Settings as Cog, ShoppingCart, Truck, Users, Wallet } from 'lucide-react'
-import { onConflict } from './cloud.ts'
-import { onSaveError, useStore } from './store.ts'
+import { LayoutGrid, Plus } from 'lucide-react'
+import { onConflict, useCloud } from './cloud.ts'
+import { commit, getMeta, getState, onSaveError, staffMode, useStore } from './store.ts'
 import { Toaster, toast } from './ui.tsx'
+import { MENU } from './menu.ts'
 import type { DocType } from './domain/types.ts'
 import { DOC } from './domain/types.ts'
+import { runAutos } from './domain/ledger.ts'
+import { today } from './domain/util.ts'
 import { Home } from './screens/Home.tsx'
 import { DocForm, DocList } from './screens/Docs.tsx'
 import { DocView } from './screens/DocView.tsx'
 import { Pos } from './screens/Pos.tsx'
 import { Parties, PartyPage, TransporterPage } from './screens/Parties.tsx'
-import { Items } from './screens/Items.tsx'
-import { Money } from './screens/Money.tsx'
+import { Godowns, ItemPage, Items } from './screens/Items.tsx'
+import { CashBank, Expenses, Payments } from './screens/Money.tsx'
 import { Reports } from './screens/Reports.tsx'
-import { More, Settings, Welcome } from './screens/Settings.tsx'
+import { StaffList, StaffPage } from './screens/Staff.tsx'
+import { Autos, Marketing, Reminders } from './screens/Grow.tsx'
+import { OnlineStore, OrderPage, SharedBill, SharedLedger, SharedShop } from './screens/Share.tsx'
+import { More, Settings, Unlock, Welcome } from './screens/Settings.tsx'
 
-// Group, link, name, icon, and where it shows: both, only on a computer, or only on a phone
-const NAV = [
-  ['', '', 'Home', HomeIcon, 'both'],
-  ['Sales', 'docs/sale', 'Bills', ReceiptIndianRupee, 'both'], ['Sales', 'parties', 'People', Users, 'both after'], ['Sales', 'parties/transporter', 'Transporters', Truck, 'wide'],
-  ['Stock', 'items', 'Items and stock', Package, 'wide'], ['Stock', 'docs/purchase', 'Purchases', ShoppingCart, 'wide'],
-  ['Accounts', 'money', 'Money', Wallet, 'wide'], ['Accounts', 'reports', 'Reports', BarChart3, 'wide'],
-  ['Setup', 'settings', 'Settings', Cog, 'wide'], ['Setup', 'more', 'More', LayoutGrid, 'thin after'],
-] as const
+const OWNER = ['reports', 'cash', 'expenses', 'staff', 'settings', 'autos'] // hidden in staff mode
 const parse = () => { const [p, q] = location.hash.replace(/^#\/?/, '').split('?'); return { path: p.split('/'), q: new URLSearchParams(q), key: location.hash } }
 
 export function App() {
@@ -35,31 +34,49 @@ export function App() {
     onConflict(n => toast(`${n.slice(0, 3).join(', ')} also changed on another device. That version was kept, so check it.`, true))
     return () => removeEventListener('hashchange', f)
   }, [])
+  // Repeating bills are made on opening, after the newest records have arrived from the other devices.
+  const { phase } = useCloud(), ready = !getMeta() || phase === 'ok' || phase === 'offline'
+  useEffect(() => {
+    if (!ready || !s.business || !s.autos.length) return
+    try { const r = runAutos(getState(), today()); if (r.state !== getState()) commit(r.state); if (r.made.length) toast(`${r.made.length} automated ${r.made.length === 1 ? 'bill was' : 'bills were'} made`) } catch (e) { toast(`An automated bill could not be made. ${(e as Error).message}`, true) }
+  }, [ready, s.autos, r.key])
+  const code = r.path[1] ?? ''
+  if (r.path[0] === 'bill') return <><SharedBill key={code} code={code} /><Toaster /></>
+  if (r.path[0] === 'ledger') return <><SharedLedger key={code} code={code} /><Toaster /></>
+  if (r.path[0] === 'shop') return <><SharedShop key={code} code={code} /><Toaster /></>
   if (!s.business) return <><Welcome /><Toaster /></>
 
-  const [a, b = ''] = r.path
+  const [a, b = '', c = ''] = r.path, staff = staffMode()
   const type = (b in DOC ? b : 'sale') as DocType
   const doc = a === 'doc' || a === 'edit' ? s.docs.find(d => d.id === b) : undefined
   const party = a === 'party' ? s.parties.find(p => p.id === b) : undefined
+  const item = a === 'item' ? s.items.find(i => i.id === b) : undefined, person = a === 'staff' ? s.staff.find(p => p.id === b) : undefined
   const screen =
-    a === 'docs' ? <DocList key={type} type={type} />
+    staff && OWNER.includes(a) ? <Unlock />
+    : a === 'docs' ? <DocList key={type} type={type} />
     : a === 'new' ? <DocForm key={r.key} type={type} from={r.q.get('from') ?? ''} party={r.q.get('party') ?? ''} />
     : a === 'edit' && doc && !doc.cancelled ? <DocForm key={r.key} type={doc.type} edit={doc} />
-    : a === 'doc' && doc ? <DocView key={doc.id} doc={doc} />
+    : a === 'doc' && doc ? <DocView key={doc.id} doc={doc} print={r.q.has('print')} />
     : a === 'pos' ? <Pos />
     : a === 'parties' ? <Parties key={b} show={b} />
     : party?.kind === 'transporter' ? <TransporterPage key={party.id} party={party} /> : party ? <PartyPage key={party.id} party={party} />
     : a === 'items' ? <Items key={b} show={b} />
-    : a === 'money' ? <Money key={b} open={b} />
-    : a === 'reports' ? <Reports key={b} id={b} />
-    : a === 'settings' ? <Settings /> : a === 'more' ? <More /> : <Home />
-  const side = doc ? DOC[doc.type].side : DOC[type].side
-  const here = ['docs', 'new', 'edit', 'doc'].includes(a) ? `docs/${side}` : party?.kind === 'transporter' || b === 'transporter' ? 'parties/transporter' : a === 'party' ? 'parties' : a
+    : item ? <ItemPage key={item.id} item={item} /> : a === 'godowns' ? <Godowns />
+    : a === 'payments' ? <Payments key={r.key} dir={b === 'out' ? 'out' : 'in'} open={c === 'new'} />
+    : a === 'cash' ? <CashBank /> : a === 'expenses' ? <Expenses key={b} open={b === 'new'} />
+    : person ? <StaffPage key={person.id} staff={person} /> : a === 'staff' ? <StaffList />
+    : a === 'autos' ? <Autos /> : a === 'marketing' ? <Marketing /> : a === 'reminders' ? <Reminders />
+    : a === 'store' ? <OnlineStore /> : a === 'order' ? <OrderPage key={b} code={b} />
+    : a === 'reports' ? <Reports key={r.key} id={b} party={r.q.get('party') ?? ''} />
+    : a === 'settings' ? <Settings key={b} page={b} /> : a === 'more' ? <More /> : <Home />
+  const kind = doc?.type ?? type
+  const here = ['docs', 'new', 'edit', 'doc'].includes(a) ? `docs/${kind}` : party?.kind === 'transporter' || b === 'transporter' ? 'parties/transporter' : a === 'party' ? 'parties' : a === 'item' ? 'items' : a === 'payments' ? `payments/${b}` : a
   return <div className="app">
     <nav className="nav" aria-label="Main">
       <a className="brand" href="#/"><img src="/icon.svg" alt="" /><span>{s.business.name}</span></a>
-      <a className="counter" href="#/new/sale"><Plus aria-hidden /><span>New bill</span></a>
-      {NAV.map(([group, h, l, I, on], i) => <Fragment key={h}>{group && group !== NAV[i - 1][0] && <h2>{group}</h2>}<a className={on} href={`#/${h}`} aria-current={here === h ? 'page' : undefined}><I aria-hidden /><span>{l}</span></a></Fragment>)}
+      <a className="counter" href="#/new/sale"><Plus aria-hidden /><span>Create invoice</span></a>
+      {MENU.map(([group, items]) => { const list = items.filter(x => !staff || x[4]); return list.length > 0 && <Fragment key={group}>{group && <h2>{group}</h2>}{list.map(([h, l, I, on]) => <a key={h} className={on} href={`#/${h}`} aria-current={here === h ? 'page' : undefined}><I aria-hidden /><span>{l}</span></a>)}</Fragment> })}
+      <a className="thin after" href="#/more" aria-current={a === 'more' ? 'page' : undefined}><LayoutGrid aria-hidden /><span>Menu</span></a>
     </nav>
     <main>{screen}</main><Toaster />
   </div>

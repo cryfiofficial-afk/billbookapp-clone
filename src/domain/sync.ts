@@ -15,7 +15,28 @@ export interface Meta {
 export interface Api { pull(since: number): Promise<Row[]>; push(c: Change[]): Promise<PushReply[]> }
 
 // Business goes last, so a new device cannot start billing before the older bills have arrived.
-const LISTS = ['parties', 'items', 'docs', 'payments', 'expenses', 'transfers', 'adjustments'] as const
+const EXTRA = ['accounts', 'godowns', 'moves', 'staff', 'attendance', 'staffPays', 'autos', 'logs'] as const
+const LISTS = ['parties', 'items', 'docs', 'payments', 'expenses', 'transfers', 'adjustments', ...EXTRA] as const
+const isExtra = (k: string) => (EXTRA as readonly string[]).includes(k)
+/** The online database accepts a fixed set of kinds. Newer lists travel inside 'adjustments' as `list~id`, so nobody has to change the database. */
+const pack = <T extends { kind: string; id: string }>(x: T): T => (isExtra(x.kind) ? { ...x, kind: 'adjustments', id: `${x.kind}~${x.id}` } : x)
+const unpack = <T extends { kind: string; id: string }>(x: T): T => { const i = x.id.indexOf('~'); return x.kind === 'adjustments' && i > 0 && isExtra(x.id.slice(0, i)) ? { ...x, kind: x.id.slice(0, i), id: x.id.slice(i + 1) } : x }
+export const wired = (api: Api): Api => ({ pull: async n => (await api.pull(n)).map(unpack), push: async c => (await api.push(c.map(pack))).map(unpack) })
+/** An older version of the app may have filed the newer lists under adjustments. Put them where they belong. */
+export function refile(s: State, m: Meta | null): { state: State; meta: Meta | null } {
+  if (!m) return { state: s, meta: m }
+  const revs = { ...m.revs }, out = { ...s } as unknown as Record<string, Rec[]>
+  let moved = false
+  for (const [key, rev] of Object.entries(m.revs)) {
+    const [kind, id] = split(key), to = unpack({ kind, id })
+    if (to.kind === kind) continue
+    moved = true
+    const rec = out.adjustments.find(r => r.id === to.id && !('itemId' in r && 'reason' in r))
+    delete revs[key]; revs[keyOf(to.kind, to.id)] = rev
+    if (rec) { out.adjustments = out.adjustments.filter(r => r !== rec); if (!out[to.kind].some(r => r.id === to.id)) out[to.kind] = [...out[to.kind], rec] }
+  }
+  return moved ? { state: out as unknown as State, meta: { ...m, revs } } : { state: s, meta: m }
+}
 const keyOf = (kind: string, id: string) => `${kind}:${id}`
 const split = (key: string) => { const i = key.indexOf(':'); return [key.slice(0, i), key.slice(i + 1)] as const }
 

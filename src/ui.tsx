@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Eye, EyeOff, Minus, Plus, Search, X } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, ImagePlus, ScanLine, ChevronDown, ChevronLeft, ChevronRight, Eye, EyeOff, Minus, Plus, Search, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { SyncChip } from './screens/Cloud.tsx'
 import { commit, getState } from './store.ts'
@@ -145,10 +145,62 @@ const TONE: Record<PayStatus, [string, string]> = { Paid: ['good', 'Paid'], 'Par
 export const statusWord = (s: PayStatus) => TONE[s][1]
 export const Badge = ({ s }: { s: PayStatus }) => <span className={`badge ${TONE[s][0]}`}>{TONE[s][1]}</span>
 
+/** A list that is a table on a computer. Columns marked wide are left out on a phone. */
+export interface Head { h: string; r?: boolean; wide?: boolean }
+export interface Row { id: string; href?: string; run?: () => void; off?: boolean; cells: ReactNode[] }
+export function Grid({ heads, rows, first = 50 }: { heads: Head[]; rows: Row[]; first?: number }) {
+  const [n, setN] = useState(first)
+  const c = (i: number) => [heads[i].r ? 'r' : '', heads[i].wide ? 'wide' : ''].join(' ')
+  return <><table className="list"><thead><tr>{heads.map((h, i) => <th key={i} className={c(i)}>{h.h}</th>)}</tr></thead>
+    <tbody>{rows.slice(0, n).map(r => <tr key={r.id} className={r.off ? 'off' : r.href || r.run ? 'tap' : ''} onClick={e => { if ((e.target as HTMLElement).closest('a,button')) return; if (r.href) go(r.href.slice(1)); else r.run?.() }}>
+      {r.cells.map((x, i) => <td key={i} className={c(i)}>{i ? x : r.href ? <a href={r.href}>{x}</a> : r.run ? <button type="button" onClick={r.run}>{x}</button> : x}</td>)}</tr>)}</tbody></table>
+    {rows.length > n && <button type="button" className="btn" onClick={() => setN(n + 100)}>Show more</button>}</>
+}
+export const Tabs = <T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) => <div className="tabs" role="tablist">{options.map(([v, l]) => <button type="button" role="tab" key={v} aria-selected={v === value} onClick={() => onChange(v)}>{l}</button>)}</div>
+
+/** Opens a file and hands over its text. */
+export function FileButton({ label, accept, onText, primary }: { label: string; accept: string; onText: (t: string) => void; primary?: boolean }) {
+  const ref = useRef<HTMLInputElement>(null)
+  return <><button type="button" className={primary ? 'btn primary' : 'btn'} onClick={() => ref.current?.click()}>{label}</button><input ref={ref} type="file" accept={accept} hidden onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) try { onText(await f.text()) } catch (x) { toast((x as Error).message, true) } }} /></>
+}
+/** A picture, made small enough to sync and to store on a phone. */
+export function PictureField({ label, value, onChange, size = 260 }: { label: string; value?: string; onChange: (v: string) => void; size?: number }) {
+  const ref = useRef<HTMLInputElement>(null)
+  const load = async (f: File) => {
+    try {
+      const img = await createImageBitmap(f), k = Math.min(1, size / Math.max(img.width, img.height)), c = document.createElement('canvas')
+      c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k))
+      const g = c.getContext('2d')!; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height)
+      onChange(c.toDataURL('image/jpeg', 0.82))
+    } catch { toast('This picture could not be opened. Try a JPG or PNG.', true) }
+  }
+  return <Group label={label}><div className="picture">{value ? <img src={value} alt={label} /> : <i><ImagePlus aria-hidden /></i>}<button type="button" className="btn small" onClick={() => ref.current?.click()}>{value ? 'Change' : 'Choose picture'}</button>{value && <button type="button" className="btn small" onClick={() => onChange('')}>Remove</button>}
+    <input ref={ref} type="file" accept="image/*" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void load(f) }} /></div></Group>
+}
+/** Camera barcode scanning, on phones whose browser can read barcodes. */
+interface Reader { detect(v: HTMLVideoElement): Promise<{ rawValue: string }[]> }
+const canScan = () => 'BarcodeDetector' in window && !!navigator.mediaDevices
+function Scanner({ onCode, onClose }: { onCode: (c: string) => void; onClose: () => void }) {
+  const ref = useRef<HTMLVideoElement>(null), done = useRef(onCode)
+  useEffect(() => {
+    let live = true, stream: MediaStream | undefined
+    void (async () => {
+      try {
+        const reader = new (window as unknown as { BarcodeDetector: new () => Reader }).BarcodeDetector()
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+        if (!live || !ref.current) return stream.getTracks().forEach(t => t.stop())
+        ref.current.srcObject = stream; await ref.current.play()
+        while (live) { const [hit] = await reader.detect(ref.current).catch(() => []); if (hit && live) { done.current(hit.rawValue); return } await new Promise(r => setTimeout(r, 180)) }
+      } catch { if (live) { toast('The camera could not be opened. Allow the camera for this app and try again.', true); onClose() } }
+    })()
+    return () => { live = false; stream?.getTracks().forEach(t => t.stop()) }
+  }, [])
+  return <Modal title="Scan barcode" onClose={onClose}><video ref={ref} className="scan" muted playsInline /><p className="sub">Hold the barcode in front of the camera.</p></Modal>
+}
 export interface Option { id: string; name: string; meta?: string; code?: string }
 /** Type-to-search picker. Enter picks the top match, and an exact code (barcode scanner) always wins. */
 export function Picker({ options, onPick, onCreate, placeholder, createLabel, autoFocus }: { options: Option[]; onPick: (id: string) => void; onCreate?: (name: string) => void; placeholder: string; createLabel?: string; autoFocus?: boolean }) {
-  const [q, setQ] = useState(''), [open, setOpen] = useState(false), [at, setAt] = useState(0)
+  const [q, setQ] = useState(''), [open, setOpen] = useState(false), [at, setAt] = useState(0), [scan, setScan] = useState(false)
   const id = useId(), k = q.trim().toLowerCase()
   const exact = k ? options.filter(o => o.code?.toLowerCase() === k) : []
   const list = exact.length ? exact : options.filter(o => !k || `${o.name} ${o.meta ?? ''} ${o.code ?? ''}`.toLowerCase().includes(k)).slice(0, 40)
@@ -167,6 +219,8 @@ export function Picker({ options, onPick, onCreate, placeholder, createLabel, au
         else if (e.key === 'Enter') { e.preventDefault(); if (open && n && (k || at)) choose(at) }
         else if (e.key === 'Escape') setOpen(false)
       }} />
+    {options.some(o => o.code) && canScan() && <button type="button" className="icon-btn" aria-label="Scan with camera" onClick={() => setScan(true)}><ScanLine /></button>}
+    {scan && <Scanner onClose={() => setScan(false)} onCode={c => { setScan(false); const o = options.find(x => x.code?.toLowerCase() === c.toLowerCase()); if (o) onPick(o.id); else { setQ(c); toast(`No item has the code ${c}.`, true) } }} />}
     {open && <ul id={id} role="listbox">
       {list.map((o, i) => <li key={o.id} id={`${id}-${i}`} role="option" aria-selected={i === at} onMouseDown={e => { e.preventDefault(); choose(i) }}><span>{o.name}</span><small>{o.meta}</small></li>)}
       {!list.length && <li className="none">{k ? 'Nothing with that name' : 'Nothing here yet'}</li>}

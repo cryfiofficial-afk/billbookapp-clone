@@ -72,7 +72,7 @@ test('credit notes: stock, due, limits', () => {
   const r = bill(a.state, back)
   assert.equal(derive(r.state).stock.get('i'), 9); assert.equal(derive(r.state).due.get(a.doc.id), 11800)
   assert.throws(() => bill(r.state, { ...back, lines: [line({ qty: 2 })] }), /Only 1 PCS/)
-  assert.throws(() => cancelDoc(r.state, a.doc.id), /Goods were returned/)
+  assert.throws(() => cancelDoc(r.state, a.doc.id), /return or note was made/)
   const refunded = bill(a.state, back, 11800)
   assert.equal(derive(refunded.state).due.get(a.doc.id), 23600)
   assert.equal(derive(refunded.state).balance.get('c'), 23600)

@@ -1,5 +1,5 @@
 // Caches the app itself so billing works with no internet. Your data is not here; it lives in IndexedDB.
-const CACHE = 'galla-v8'
+const CACHE = 'galla-v9'
 // Each address once: addAll fails on a repeated one, and then nothing works offline.
 const links = (text, re) => [...new Set([...text.matchAll(re)].map(m => m[1]))]
 self.addEventListener('install', e => e.waitUntil((async () => {
