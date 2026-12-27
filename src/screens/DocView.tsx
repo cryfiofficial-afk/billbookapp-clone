@@ -5,7 +5,7 @@ import { download, useStore } from '../store.ts'
 import { Badge, Choice, Field, Form, Menu, Modal, NumInput, Page, Tabs, act, statusWord, toast, usePhone } from '../ui.tsx'
 import type { Action } from '../ui.tsx'
 import { DOC, optOf, settles, titled } from '../domain/types.ts'
-import type { Business, Doc } from '../domain/types.ts'
+import type { Account, Business, Doc } from '../domain/types.ts'
 import { calc } from '../domain/calc.ts'
 import { cancelDoc, derive, statusOf } from '../domain/ledger.ts'
 import { byRate } from '../domain/reports.ts'
@@ -32,8 +32,9 @@ function useQr(b: Business, d: Doc, due: number) {
 }
 
 /** Bank and UPI printed on a bill: the account chosen for it, or the shop's own. */
-function usePay(b: Business, d: Doc) {
-  const a = useStore().accounts.find(x => x.id === d.account)
+const usePay = (b: Business, d: Doc) => payTo(b, d, useStore().accounts)
+export function payTo(b: Business, d: Doc, accounts: Account[]) {
+  const a = accounts.find(x => x.id === d.account)
   return { upi: a?.upi || b.upi, bank: a ? [a.bank || a.name, a.number && `A/c ${a.number}`, a.ifsc && `IFSC ${a.ifsc}`].filter(Boolean).join(', ') : b.bank }
 }
 export function Sheet({ d, b: shop, due, copy = '', small }: { d: Doc; b: Business; due: number; copy?: string; small?: boolean }) {
@@ -121,6 +122,7 @@ function Classic({ d, b, due, copy, small, qr, pay, bal, mrp, free, fields, src 
 }
 function Slip({ d, b, due, narrow }: { d: Doc; b: Business; due: number; narrow?: boolean }) {
   const c = calc(d), qr = useQr({ ...b, upi: usePay(b, d).upi }, d, due)
+  if (optOf(b).hidePhone) b = { ...b, phone: '' }
   return <article className={`sheet slip${narrow ? ' narrow' : ''}`}>{d.cancelled && <b>CANCELLED</b>}<h2>{b.name}</h2><p>{b.address}</p><p>{b.phone}</p>{b.gstin && <p>GSTIN {b.gstin}</p>}<hr /><p><b>{docTitle(d, b)}</b></p><p>{d.number}, {niceDate(d.date)}</p><p>{d.partyName}</p>{d.partyGstin && <p>GSTIN {d.partyGstin}</p>}{d.transport && <p>{[d.transport.name && `Sent by ${d.transport.name}`, transportText(d.transport)].filter(Boolean).join(', ')}</p>}<hr />
     <table><tbody>{d.lines.map((l, i) => <tr key={i}><td>{l.name}<small>{qtyText(l.qty)}{l.free ? ` + ${qtyText(l.free)} free` : ''} {l.unit} × {num(l.rate)}{l.disc > 0 && `, less ${l.disc}%`}{d.taxed && `, GST ${l.gst}%`}</small></td><td className="r">{num(c.lines[i].total)}</td></tr>)}</tbody></table><hr />
     <table><tbody>{c.tax > 0 && <tr><td>Taxable</td><td className="r">{num(c.taxable)}</td></tr>}{c.igst > 0 && <tr><td>IGST</td><td className="r">{num(c.igst)}</td></tr>}{c.cgst > 0 && <><tr><td>CGST</td><td className="r">{num(c.cgst)}</td></tr><tr><td>SGST</td><td className="r">{num(c.sgst)}</td></tr></>}{c.tcs > 0 && <tr><td>TCS</td><td className="r">{num(c.tcs)}</td></tr>}{c.roundOff !== 0 && <tr><td>Round off</td><td className="r">{num(c.roundOff)}</td></tr>}<tr className="grand"><td>Total</td><td className="r">{money(c.total)}</td></tr>{due > 0 && <tr><td>Balance due</td><td className="r">{num(due)}</td></tr>}</tbody></table>
@@ -156,7 +158,8 @@ export function DocView({ doc: d, print: now }: { doc: Doc; print?: boolean }) {
   const [size, setSize] = useState<Size>(now ? (kept('galla-slip', 'slip') as Size) : (kept('galla-paper', 'a4') as Size)), [copies, setCopies] = useState(kept('galla-copies', '1')), [open, setOpen] = useState<'' | 'pay' | 'ask' | 'carry' | 'gov' | 'qr'>(''), [why, setWhy] = useState('')
   useEffect(() => { if (now) { const h = setTimeout(() => { history.replaceState(null, '', `#/doc/${d.id}`); printPage(toast, d.number, size) }, 600); return () => clearTimeout(h) } }, [])
   const made = s.docs.find(x => x.id === d.convertedTo), src = s.docs.find(x => x.id === d.linkedId), after = s.docs.filter(x => x.linkedId === d.id && x.id !== made?.id), pays = s.payments.filter(p => p.docId === d.id), page = size === 'a4' || size === 'a5', sets = page && d.type === 'sale' ? COPIES[copies] ?? [''] : ['']
-  const msg = `${b.name}\n${docTitle(d, b)} ${d.number}, ${niceDate(d.date)}\n${d.lines.map(l => `${l.name} × ${qtyText(l.qty)}`).join('\n')}\nTotal: ${money(c.total)}${d.transport ? `\nSent by: ${[d.transport.name, transportText(d.transport)].filter(Boolean).join(', ')}` : ''}${due > 0 && d.type === 'sale' ? `\nBalance due: ${money(due)}${b.upi ? `\nPay by UPI: ${b.upi}` : ''}` : ''}`
+  const own = usePay(b, d)
+  const msg = `${b.name}\n${docTitle(d, b)} ${d.number}, ${niceDate(d.date)}\n${d.lines.map(l => `${l.name} × ${qtyText(l.qty)}`).join('\n')}\nTotal: ${money(c.total)}${d.transport ? `\nSent by: ${[d.transport.name, transportText(d.transport)].filter(Boolean).join(', ')}` : ''}${due > 0 && d.type === 'sale' ? `\nBalance due: ${money(due)}${own.upi ? `\nPay by UPI: ${own.upi}` : ''}` : ''}`
   const live = !d.cancelled, name = k.simple.toLowerCase(), close = () => setOpen('')
   const more: Action[] = [
     ...(live ? [{ l: `Edit this ${name}`, about: 'Fix a mistake in the items, price or name', I: Pencil, href: `#/edit/${d.id}` }] : []),
@@ -167,8 +170,8 @@ export function DocView({ doc: d, print: now }: { doc: Doc; print?: boolean }) {
     ...(live && d.type === 'purchase' ? [{ l: 'Purchase return', about: 'Returns goods to this supplier', I: Undo2, href: `#/new/purchaseReturn?from=${d.id}` }, { l: 'Debit note', about: 'Reduces what you owe, no goods go back', I: FileMinus2, href: `#/new/debitNote?from=${d.id}` }] : []),
     ...(live ? [{ l: `Cancel this ${name}`, about: 'The number stays on record, but it no longer counts', I: Ban, run: () => setOpen('ask'), danger: true }] : []),
   ]
-  const own = usePay(b, d), qr = useQr({ ...b, upi: own.upi }, d, due), state = statusOf(s, d, today())
-  const phone = usePhone(), file = `${docTitle(d, b)} ${d.number}`, share = () => (isApp ? sharePdf(toast, file, size, msg) : shareBill(d, b, due, msg)), last = s.logs.findLast(x => x.what.includes(d.number))
+  const qr = useQr({ ...b, upi: own.upi }, d, due), state = statusOf(s, d, today())
+  const phone = usePhone(), file = `${docTitle(d, b)} ${d.number}`, share = () => (isApp ? sharePdf(toast, file, size, msg) : shareBill(d, b, due, msg)), last = s.logs.findLast(x => x.href === `#/doc/${d.id}`)
   const convert = live && !made && (d.type === 'quote' || d.type === 'proforma' || d.type === 'challan') ? <a className="btn primary" href={`#/new/sale?from=${d.id}`}><FilePlus2 />Convert to Invoice</a> : live && !made && d.type === 'po' ? <a className="btn primary" href={`#/new/purchase?from=${d.id}`}><FilePlus2 />Convert to Purchase</a> : null
   const links = (made || src || after.length > 0 || (d.cancelled && d.reason)) && <>{d.cancelled && d.reason && <span className="sub">Cancelled: {d.reason}</span>}{made && <a className="btn small" href={`#/doc/${made.id}`}>See {made.number}</a>}{src && <a className="btn small" href={`#/doc/${src.id}`}>Made from {src.number}</a>}{after.map(x => <a key={x.id} className="btn small" href={`#/doc/${x.id}`}>{DOC[x.type].simple} {x.number}</a>)}</>
   const paper = <div className="filters noprint"><div className="narrow"><Choice label="Paper size" value={size} options={SIZES} onChange={v => { setSize(v); keep('galla-paper', v); if (v === 'slip' || v === 'mini') keep('galla-slip', v) }} /></div>{page && d.type === 'sale' && <div className="narrow"><Choice label="Copies" value={copies} options={[['1', 'One copy'], ['2', 'Original and duplicate'], ['3', 'Original, duplicate, triplicate']]} onChange={v => { setCopies(v); keep('galla-copies', v) }} /></div>}</div>
@@ -185,7 +188,7 @@ export function DocView({ doc: d, print: now }: { doc: Doc; print?: boolean }) {
         {links && <section className="card summary noprint">{links}</section>}{paper}
         <div className="done-bar noprint"><a className="btn primary" href="#/">Done</a></div></>
       : <><section className="card summary noprint"><span className="bal"><b>{money(c.total)}</b><small>Total</small></span><Badge s={statusOf(s, d, today())} />{live && k.pay && due > 0 && <span className="bal"><b className="out">{money(due)}</b><small>Left to pay</small></span>}{links}</section>
-        <div className="doc-acts noprint">{convert}
+        <div className="doc-acts noprint">{convert}{live && <a className="btn" href={`#/edit/${d.id}`}><PencilLine />Edit</a>}
           {live && d.type !== 'purchase' && <button className="btn wa" onClick={() => void shareBill(d, b, due, msg)}><MessageCircle />Send on WhatsApp</button>}
           <button className="btn" onClick={() => printPage(toast, file, size)}><Printer />Print or save PDF</button>
           {live && k.pay && due > 0 && <button className="btn" onClick={() => setOpen('pay')}>{k.pay === 'in' ? <ArrowDownToLine /> : <ArrowUpFromLine />}{k.pay === 'in' ? 'Payment in' : 'Payment out'}</button>}

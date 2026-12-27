@@ -102,6 +102,25 @@ test('lists from Excel and bank statements', () => {
   assert.throws(() => itemsFrom('a,b\n1,2', s), /Item name/); assert.deepEqual(readTable('a;b\r\n"x""y";2'), [['a', 'b'], ['x"y', '2']])
   assert.deepEqual(bankFrom('My Bank\nDate,Narration,Withdrawal Amt.,Deposit Amt.,Balance\n03/12/26,UPI KUMAR,,"1,050.00",5000\n04-Dec-2026,RENT,2000,,3000\n'), [{ date: '2026-12-03', text: 'UPI KUMAR', amount: 105000 }, { date: '2026-12-04', text: 'RENT', amount: -200000 }])
 })
+test('lists from Excel: words for units, Rs., HSN and wholesale columns, Dr and Cr', () => {
+  const r = itemsFrom('HSN code,Item name,Wholesale price,Selling price,Unit\n6302,Rice,Rs. 400,Rs. 500,kg\n6302,Oil,,500/-,Litre\n6302,Cloth,,"₹1,200.50",Metre', base()).good
+  assert.deepEqual(r.map(x => [x.sku, x.hsn, x.salePrice, x.unit]), [['', '6302', 50000, 'KGS'], ['', '6302', 50000, 'LTR'], ['', '6302', 120050, 'MTR']]); assert.equal(r[0].wholesale, 40000)
+  const p = partiesFrom('Name,Type,Opening balance\nA,Supplier,5000\nB,Customer,5000\nC,Customer,5000 Cr\nD,Supplier,5000 Dr', base()).good; assert.deepEqual(p.map(x => x.opening), [-500000, 500000, -500000, 500000])
+  for (const h of ['Date,Narration,Amount,Dr / Cr', 'Date,Narration,Amount,Type']) assert.deepEqual(bankFrom(`${h}\n03/12/26,X,500,DR\n04/12/26,Y,700,CR`).map(x => x.amount), [-50000, 70000])
+})
+test('a raise leaves older months alone, and one bad automated bill does not stop the rest', () => {
+  let s = L.saveStaff(base(), { id: 'm', name: 'Ravi', phone: '', type: 'month', salary: 1000000, joined: '2026-10-01', opening: 0 })
+  for (const d of ['2026-10-05', '2026-11-05']) s = L.mark(s, { staffId: 'm', date: d, mark: 'P', ot: 0 })
+  const p = s.staff[0], oct = L.paySlip(s, p, '2026-10', '2026-11-30').earned, nov = L.paySlip(s, p, '2026-11', '2026-11-30').earned, up = { ...p, salary: 2000000, past: [{ until: '2026-11-01', salary: 1000000, type: 'month' as const }] }
+  assert.equal(L.paySlip(s, up, '2026-10', '2026-11-30').earned, oct); assert.ok(Math.abs(L.paySlip(s, up, '2026-11', '2026-11-30').earned - 2 * nov) <= 1)
+  const rule = (id: string, qty: number) => ({ id, partyId: 'p', partyName: id, lines: [{ itemId: 'i', name: 'x', hsn: '', unit: 'PCS', qty, rate: 100, inclusive: false, disc: 0, gst: 0, cost: 0 }], every: 'month' as const, start: '2026-12-01', end: '', next: '2026-12-01', last: '', days: 0, status: 'active' as const })
+  const r = L.runAutos({ ...base(), autos: [rule('bad', 0), rule('good', 1)] }, '2026-12-02'); assert.equal(r.made.length, 1); assert.equal(r.failed.length, 1); assert.throws(() => L.saveAuto(base(), rule('bad', 0)), /above zero/)
+})
+test('a payment can be corrected, but not to more than the bill', () => {
+  const d = L.saveDoc(base(), { type: 'sale', date: '2026-12-01', dueDate: '', partyId: 'p', partyName: 'C', partyPhone: '', partyGstin: '', partyAddress: '', stateCode: '33', interstate: false, taxed: false, lines: [{ itemId: 'i', name: 'x', hsn: '', unit: 'PCS', qty: 1, rate: 10000, inclusive: false, disc: 0, gst: 0, cost: 0 }], disc: 0, roundOff: false, notes: '', refNo: '', linkedId: '' }, { amount: 5000, mode: 'Cash' }), id = d.state.payments.at(-1)!.id
+  const e = L.editPayment(d.state, [id], { date: '2026-12-02', note: 'n', mode: 'UPI', amount: 7000 }); assert.equal(L.derive(e).due.get(d.doc.id), 3000); assert.equal(e.payments.at(-1)!.mode, 'UPI')
+  assert.throws(() => L.editPayment(d.state, [id], { date: '2026-12-02', note: '', amount: 10001 }), /more than/)
+})
 test('links carry their data and come back the same', async () => { const v = { t: 'order' as const, w: 'குமார்', m: '', i: [['i', 2]] as [string, number][] }, l = await toLink(v); assert.match(l, /^[\w-]+$/); assert.deepEqual(await fromLink(l), v); await assert.rejects(fromLink('broken')) })
 test('every report runs on a full shop and on an empty one', () => { for (const s of [demoState(), base()]) for (const r of REPORTS) for (const t of r.run(s, '2026-01-01', '2027-03-31', {})) for (const row of t.rows) assert.equal(row.length, t.cols.length, r.id) })
 

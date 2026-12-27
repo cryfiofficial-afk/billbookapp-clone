@@ -5,7 +5,7 @@ import { Badge, Empty, Grid, Menu, Page, Seg, usePhone } from '../ui.tsx'
 import { DOC } from '../domain/types.ts'
 import { calc } from '../domain/calc.ts'
 import { derive, statusOf } from '../domain/ledger.ts'
-import { addDays, isoDate, money, moneyShort, monthName, niceDate, today } from '../domain/util.ts'
+import { cmp, addDays, isoDate, money, moneyShort, monthName, niceDate, today } from '../domain/util.ts'
 import { Letter, QuickAdd, allDeals } from './Cards.tsx'
 import { PaymentForm } from './Money.tsx'
 import { TodoRows, todos } from './Grow.tsx'
@@ -34,7 +34,7 @@ export function Home() {
   const s = useStore(), d = derive(s), now = today(), phone = usePhone(), staff = !!staffMode(), [pay, setPay] = useState(false), bal = [...d.balance.values()]
   const collect = bal.reduce((a, v) => a + Math.max(0, v), 0), owe = -bal.reduce((a, v) => a + Math.min(0, v), 0), monday = addDays(now, -((new Date(`${now}T12:00`).getDay() + 6) % 7))
   const week = s.docs.reduce((a, x) => a + (x.cancelled || x.date < monday || x.date > now ? 0 : x.type === 'sale' ? calc(x).total : x.type === 'saleReturn' ? -calc(x).total : 0), 0)
-  const list = todos(s, now), recent = s.docs.filter(x => DOC[x.type].pay).reverse().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 9)
+  const list = todos(s, now), recent = s.docs.filter(x => DOC[x.type].pay).reverse().sort((a, b) => cmp(b.date, a.date)).slice(0, 9)
   const mixed = phone ? allDeals(s, '', !staff).slice(0, 15) : [], [wide, setWide] = useState(false), [promo, setPromo] = useState(() => { try { return !localStorage.getItem('galla-promo') } catch { return true } })
   const shut = () => { setPromo(false); try { localStorage.setItem('galla-promo', '1') } catch { /* back next time */ } }
   const tile = (h: string, b: string, t: React.ReactNode, c = '') => <a href={`#/${h}`} className={c}><span><b>{b}</b><small>{t}</small></span><ChevronRight aria-hidden /></a>
@@ -50,7 +50,7 @@ export function Home() {
       {phone && <button type="button" className="fold-tiles" aria-expanded={wide} onClick={() => setWide(!wide)}>{wide ? <>Less <ArrowUp aria-hidden /></> : <>More <ArrowDown aria-hidden /></>}</button>}</section>}
     {phone && list.length > 0 && <a className="strip-link" href="#/reminders"><Bell aria-hidden /><span>{list.length === 1 ? '1 reminder for today' : `${list.length} reminders for today`}</span><ChevronRight aria-hidden /></a>}
     {phone && <section className="discover"><div className="row"><h2 className="label">Discover</h2><a href="#/grow">More for you<ChevronRight aria-hidden /></a></div><nav aria-label="Discover">{([['upi', 'Online Payments', 'Collect via any UPI app', QrCode, 'g'], ['settings/bills/theme', 'Invoice Themes', '5 designs, 6 colors', Palette, 'o'], ['store', 'Online Store', 'Orders on WhatsApp', Store, 'v'], ['calculator', 'Calculator', 'GST in one tap', CalculatorIcon, 'b'], ['marketing', 'WhatsApp Marketing', 'Offers and greetings', MessageCircle, 'g']] as const).filter(x => !staff || !x[0].startsWith('settings')).map(([h, l, about, I, c]) => <a key={h} href={`#/${h}`}><i className={c}><I aria-hidden /></i><b>{l}</b><small>{about}</small></a>)}</nav></section>}
-    {phone ? <><div className="row"><h2 className="label">Recent Transactions</h2><a className="view" href="#/docs/all">View all<ChevronRight aria-hidden /></a></div>{mixed.length ? <><ul className="deals">{mixed.map(x => x.el)}</ul></> : <section className="card"><Empty title="No bills yet" text="Press Bill / Invoice to make the first one. You can add the party and items as you go." /></section>}</>
+    {phone ? <><div className="row"><h2 className="label">Recent Transactions</h2><a className="view" href="#/docs/all">View all<ChevronRight aria-hidden /></a></div>{mixed.length ? <><ul className="deals">{mixed.map(x => x.el())}</ul></> : <section className="card"><Empty title="No bills yet" text="Press Bill / Invoice to make the first one. You can add the party and items as you go." /></section>}</>
       : <div className={staff ? '' : 'split'}><section className="card"><h2>Latest Transactions</h2>{recent.length ? <Grid heads={[{ h: 'Date' }, { h: 'Type' }, { h: 'Number' }, { h: 'Party Name' }, { h: 'Amount', r: true }, { h: 'Status', r: true }]} rows={recent.map(x => ({ id: x.id, href: `#/doc/${x.id}`, cells: [niceDate(x.date), DOC[x.type].simple, x.number, x.partyName, money(calc(x).total), <Badge key="b" s={statusOf(s, x, now)} />] }))} /> : <Empty title="No bills yet" text="Press Bill / Invoice to make the first one. You can add the party and items as you go." />}{recent.length > 0 && <a className="btn" href="#/docs/all">See All Transactions</a>}</section>{!staff && <SalesChart />}</div>}
     {!phone && list.length > 0 && <section className="card"><h2>To do</h2><TodoRows list={list.slice(0, 3)} />{list.length > 3 && <a className="btn" href="#/reminders">See all {list.length}</a>}</section>}
     {pay && <PaymentForm dir="in" onClose={() => setPay(false)} />}

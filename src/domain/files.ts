@@ -1,12 +1,12 @@
 // Files for other systems: e-way bill and e-invoice upload files, Tally, and lists pasted from Excel.
 import type { Doc, Item, Party, State } from './types.ts'
-import { DOC, UNITS, stockQty } from './types.ts'
+import { DOC, UNITS, stockQty, unitWord } from './types.ts'
 import { calc } from './calc.ts'
 import { STATES, uid, validGstin } from './util.ts'
 
 const rs = (p: number) => Number((p / 100).toFixed(2))
 const slash = (iso: string) => iso.split('-').reverse().join('/')
-const pinOf = (pin: string | undefined, address: string) => Number(pin || address.match(/\b[1-9]\d{5}\b/)?.[0] || 0)
+const pinOf = (pin: string | undefined, address: string) => Number((/^[1-9]\d{5}$/.test(pin ?? '') ? pin : '') || address.match(/\b[1-9]\d{5}\b/)?.[0] || 0)
 const place = (address: string, state: string) => address.replace(/\b\d{6}\b/, '').split(/[,\n]/).map(x => x.trim()).filter(x => /[a-z]/i.test(x) && x !== STATES[state]).at(-1) ?? ''
 const clip = (s: string, n: number) => s.replace(/\s+/g, ' ').trim().slice(0, n)
 const partyOf = (s: State, d: Doc) => s.parties.find(p => p.id === d.partyId)
@@ -14,13 +14,14 @@ const partyOf = (s: State, d: Doc) => s.parties.find(p => p.id === d.partyId)
 /** What is missing before a file can be made. Empty means ready. */
 export function govNeeds(s: State, d: Doc, kind: 'eway' | 'einvoice'): string[] {
   const b = s.business!, p = partyOf(s, d), need: string[] = [], add = (bad: boolean, m: string) => { if (bad) need.push(m) }
-  add(!validGstin(b.gstin), 'Your GST number (Settings, Shop details)')
-  add(!pinOf(b.pin, b.address), 'Your PIN code (Settings, Shop details)')
+  add(!validGstin(b.gstin), 'Your GST number (Business & GST Settings)')
+  add(!pinOf(b.pin, b.address), 'Your PIN code (Business & GST Settings)')
   add(!pinOf(p?.pin, d.partyAddress), 'The customer’s PIN code (Parties)')
   add(!d.partyAddress.trim(), 'The customer’s address (Parties)')
   const goods = d.lines.filter(l => s.items.find(i => i.id === l.itemId)?.kind !== 'service' && l.itemId)
-  add(d.lines.some(l => l.itemId && l.hsn.length < 4), 'An HSN code of 4 or more digits on every item')
+  add(d.lines.some(l => l.itemId && l.hsn.length < 4), 'An HSN code of 4 or more digits on every item (Edit the bill, then open GST, discount)')
   if (kind === 'eway') {
+    add(!!d.shipTo && d.shipTo !== d.partyAddress && !pinOf('', d.shipTo), 'The PIN code inside the delivery address (Parties)')
     add(!goods.length, 'At least one item that is goods')
     add(!(d.km && d.km > 0), 'The distance in km')
     add(!d.transport?.vehicle && !d.transport?.gstin, 'The vehicle number, or a transporter with an ID')
@@ -34,17 +35,19 @@ export function govNeeds(s: State, d: Doc, kind: 'eway' | 'einvoice'): string[] 
 
 export function ewayJson(s: State, d: Doc) {
   const b = s.business!, p = partyOf(s, d), c = calc(d), t = d.transport
-  const from = { a: clip(b.address, 120), pl: clip(place(b.address, b.state), 50), pin: pinOf(b.pin, b.address) }, to = { a: clip(d.shipTo || d.partyAddress, 120), pl: clip(place(d.partyAddress, p?.state ?? d.stateCode), 50), pin: pinOf(p?.pin, d.partyAddress) }
+  const from = { a: clip(b.address, 120), pl: clip(place(b.address, b.state), 50), pin: pinOf(b.pin, b.address) }, away = !!d.shipTo && d.shipTo !== d.partyAddress
+  // Goods sent elsewhere: the place, PIN code and state are those of the delivery address.
+  const to = away ? { a: clip(d.shipTo!, 120), pl: clip(place(d.shipTo!, d.stateCode), 50), pin: pinOf('', d.shipTo!), go: Number(d.stateCode) } : { a: clip(d.partyAddress, 120), pl: clip(place(d.partyAddress, p?.state ?? d.stateCode), 50), pin: pinOf(p?.pin, d.partyAddress), go: Number(p?.state ?? d.stateCode) }
   const goods = d.lines.map((l, i) => ({ l, c: c.lines[i] })).filter(x => x.l.itemId && s.items.find(i => i.id === x.l.itemId)?.kind !== 'service')
   const sum = (f: (x: (typeof goods)[number]) => number) => goods.reduce((a, x) => a + f(x), 0)
   const taxable = sum(x => x.c.taxable), cg = sum(x => x.c.cgst), sg = sum(x => x.c.sgst), ig = sum(x => x.c.igst)
   const back = d.type === 'saleReturn', challan = d.type === 'challan'
-  const us = { gstin: b.gstin, name: clip(b.name, 100), ...from, st: Number(b.state) }, them = { gstin: d.partyGstin || 'URP', name: clip(d.partyName, 100), ...to, st: Number(p?.state ?? d.stateCode) }
+  const us = { gstin: b.gstin, name: clip(b.name, 100), ...from, st: Number(b.state), go: Number(b.state) }, them = { gstin: d.partyGstin || 'URP', name: clip(d.partyName, 100), ...to, st: Number(p?.state ?? d.stateCode) }
   const [x, y] = back ? [them, us] : [us, them]
   return { version: '1.0.0621', billLists: [{
     userGstin: b.gstin, supplyType: back ? 'I' : 'O', subSupplyType: back ? 7 : challan ? 8 : 1, subSupplyDesc: challan ? 'Delivery challan' : '', docType: challan || back ? 'CHL' : d.taxed ? 'INV' : 'BIL', docNo: d.number, docDate: slash(d.date), transType: d.shipTo && d.shipTo !== d.partyAddress ? 2 : 1,
-    fromGstin: x.gstin, fromTrdName: x.name, fromAddr1: x.a, fromAddr2: '', fromPlace: x.pl, fromPincode: x.pin, fromStateCode: x.st, actualFromStateCode: x.st,
-    toGstin: y.gstin, toTrdName: y.name, toAddr1: y.a, toAddr2: '', toPlace: y.pl, toPincode: y.pin, toStateCode: y.st, actualToStateCode: y.st,
+    fromGstin: x.gstin, fromTrdName: x.name, fromAddr1: x.a, fromAddr2: '', fromPlace: x.pl, fromPincode: x.pin, fromStateCode: x.st, actualFromStateCode: x.go,
+    toGstin: y.gstin, toTrdName: y.name, toAddr1: y.a, toAddr2: '', toPlace: y.pl, toPincode: y.pin, toStateCode: y.st, actualToStateCode: y.go,
     totalValue: rs(taxable), cgstValue: rs(cg), sgstValue: rs(sg), igstValue: rs(ig), cessValue: 0, TotNonAdvolVal: 0, OthValue: rs(c.total - taxable - cg - sg - ig), totInvValue: rs(c.total),
     transMode: 1, transDistance: Math.min(4000, Math.round(d.km ?? 0)), transporterName: clip(t?.name ?? '', 100), transporterId: t?.gstin ?? '', transDocNo: clip(t?.lr ?? '', 15), transDocDate: t?.lr ? slash(d.date) : '', vehicleNo: (t?.vehicle ?? '').replace(/[^A-Z0-9]/gi, '').toUpperCase(), vehicleType: t?.vehicle ? 'R' : '',
     mainHsnCode: Number(goods[0]?.l.hsn || 0),
@@ -109,22 +112,25 @@ export function readTable(text: string): string[][] {
 }
 const heads = (row: string[], names: Record<string, RegExp>) => { const h = row.map(c => c.toLowerCase().replace(/[^a-z]/g, '')), used = new Set<number>()
   return Object.fromEntries(Object.entries(names).map(([k, re]) => { const i = h.findIndex((c, j) => !used.has(j) && re.test(c)); if (i >= 0) used.add(i); return [k, i] })) as Record<string, number> }
-const number = (v = '') => Number(v.replace(/[^\d.-]/g, '')) || 0
+const number = (v = '') => Number(v.match(/-?\s*\d[\d,]*(\.\d+)?|-?\.\d+/)?.[0].replace(/[,\s]/g, '') ?? 0) || 0
+/** The first number in the box, so "Rs. 500" and "500/-" are read right. Units may be codes or words. */
+const SPELT: Record<string, string> = { PIECE: 'PCS', PIECES: 'PCS', PC: 'PCS', NOS: 'PCS', NO: 'PCS', NUMBER: 'PCS', KG: 'KGS', KILO: 'KGS', KILOGRAM: 'KGS', KILOGRAMS: 'KGS', GM: 'GMS', G: 'GMS', GRAMS: 'GMS', LITRES: 'LTR', LITER: 'LTR', LITERS: 'LTR', L: 'LTR', ML: 'MLT', METRES: 'MTR', METER: 'MTR', METERS: 'MTR', M: 'MTR', MTRS: 'MTR', YARDS: 'YDS', YD: 'YDS', PAIRS: 'PRS', PR: 'PRS', DOZENS: 'DOZ', DZ: 'DOZ', PACKET: 'PAC', PACKETS: 'PAC', PACKS: 'PAC', PKT: 'PAC', BOXES: 'BOX', ROLLS: 'ROL', BALES: 'BAL', BOTTLES: 'BTL', BAGS: 'BAG', SETS: 'SET', HOURS: 'HRS', HR: 'HRS', SQFT: 'SQF' }
+const unitOf = (v: string) => { const w = v.toUpperCase().replace(/[^A-Z]/g, ''); return UNITS.includes(w) ? w : SPELT[w] ?? UNITS.find(u => unitWord(u).toUpperCase().replace(/[^A-Z]/g, '') === w) ?? 'PCS' }
 const paise = (v = '') => Math.round(number(v) * 100)
 export interface Loaded<T> { good: T[]; bad: string[] }
 
 export function itemsFrom(text: string, s: State): Loaded<Item> {
   const [head = [], ...rows] = readTable(text)
-  const c = heads(head, { name: /^(item|product)?name$|^items?$|^product$|description/, code: /code|sku|barcode/, hsn: /hsn|sac/, sale: /sal(e|es|ing)?.*price|sellingprice|^rate$|^price$/, buy: /(purchase|buy|cost).*(price|rate)|^cost$/, mrp: /mrp/, gst: /gst|tax(rate|percent)?$/, stock: /stock|quantity|^qty/, unit: /unit|uom/, cat: /category|group/ })
+  const c = heads(head, { name: /^(item|product)?name$|^items?$|^product$|description/, hsn: /hsn|sac/, code: /code|sku|barcode/, whole: /whole/, sale: /sal(e|es|ing)?.*(price|rate)|selling(price|rate)?|^rate$|^price$/, buy: /(purchase|buy|cost).*(price|rate)|^cost$/, mrp: /mrp/, gst: /gst|tax(rate|percent)?$/, stock: /stock|quantity|^qty/, unit: /unit|uom/, cat: /category|group/ })
   if (c.name < 0) throw new Error('No column called “Item name” was found in the first row.')
   const at = (r: string[], k: string) => (c[k] >= 0 ? r[c[k]] ?? '' : ''), have = new Set(s.items.filter(i => !i.archived).map(i => i.name.toLowerCase())), codes = new Set(s.items.filter(i => !i.archived && i.sku).map(i => i.sku.toLowerCase())), out: Loaded<Item> = { good: [], bad: [] }
   for (const r of rows) {
-    const name = at(r, 'name'), code = at(r, 'code'), unit = at(r, 'unit').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3)
+    const name = at(r, 'name'), code = at(r, 'code')
     if (!name) { out.bad.push('A row with no name'); continue }
     if (have.has(name.toLowerCase())) { out.bad.push(`${name}: already in your list`); continue }
     if (code && codes.has(code.toLowerCase())) { out.bad.push(`${name}: code ${code} is used by another item`); continue }
     have.add(name.toLowerCase()); if (code) codes.add(code.toLowerCase())
-    out.good.push({ id: uid(), name, kind: 'product', sku: code, hsn: at(r, 'hsn').replace(/\D/g, ''), unit: UNITS.includes(unit) ? unit : 'PCS', category: at(r, 'cat'), gst: number(at(r, 'gst')), salePrice: paise(at(r, 'sale')), inclusive: true, purchasePrice: paise(at(r, 'buy')), openingStock: number(at(r, 'stock')), lowStock: 0, archived: false, ...(paise(at(r, 'mrp')) ? { mrp: paise(at(r, 'mrp')) } : {}) })
+    out.good.push({ id: uid(), name, kind: 'product', sku: code, hsn: at(r, 'hsn').replace(/\D/g, ''), unit: unitOf(at(r, 'unit')), category: at(r, 'cat'), gst: number(at(r, 'gst')), salePrice: paise(at(r, 'sale')), inclusive: true, purchasePrice: paise(at(r, 'buy')), openingStock: number(at(r, 'stock')), lowStock: 0, archived: false, ...(paise(at(r, 'mrp')) ? { mrp: paise(at(r, 'mrp')) } : {}), ...(paise(at(r, 'whole')) ? { wholesale: paise(at(r, 'whole')) } : {}) })
   }
   return out
 }
@@ -139,7 +145,9 @@ export function partiesFrom(text: string, s: State): Loaded<Party> {
     if (have.has(name.toLowerCase())) { out.bad.push(`${name}: already in your list`); continue }
     if (gstin && !validGstin(gstin)) { out.bad.push(`${name}: GST number ${gstin} is not correct`); continue }
     have.add(name.toLowerCase())
-    out.good.push({ id: uid(), name, kind: /suppl|vendor/i.test(at(r, 'kind')) ? 'supplier' : 'customer', phone: at(r, 'phone'), gstin, address: at(r, 'address'), state: gstin.slice(0, 2) || s.business!.state, opening: paise(at(r, 'bal')), ...(at(r, 'email') ? { email: at(r, 'email') } : {}), ...(at(r, 'cat') ? { category: at(r, 'cat') } : {}) })
+    // A plain number is what a customer has to pay us, or what we have to pay a supplier. Dr and Cr decide when they are written.
+    const kind = /suppl|vendor/i.test(at(r, 'kind')) ? 'supplier' as const : 'customer' as const, b = at(r, 'bal'), v = paise(b), opening = /\bcr\b|\dcr/i.test(b) ? -Math.abs(v) : /\bdr\b|\ddr/i.test(b) ? Math.abs(v) : kind === 'supplier' ? -Math.abs(v) || 0 : v
+    out.good.push({ id: uid(), name, kind, phone: at(r, 'phone'), gstin, address: at(r, 'address'), state: gstin.slice(0, 2) || s.business!.state, opening, ...(at(r, 'email') ? { email: at(r, 'email') } : {}), ...(at(r, 'cat') ? { category: at(r, 'cat') } : {}) })
   }
   return out
 }
@@ -157,6 +165,12 @@ export function bankFrom(text: string): BankLine[] {
   const rows = readTable(text), at = rows.findIndex(r => r.some(c => /date/i.test(c)) && r.some(c => /amount|debit|credit|deposit|withdraw/i.test(c)))
   if (at < 0) throw new Error('No row with Date and Amount headings was found in this file.')
   const c = heads(rows[at], { date: /date/, text: /narration|description|particular|remark|detail/, credit: /credit|deposit|^cr/, debit: /debit|withdraw|^dr/, amount: /amount/ })
+  // Some banks give one amount, with DR or CR in a column of its own.
+  const isSide = (v = '') => /^(dr|cr|debit|credit|d|c)\.?$/i.test(v.trim()), body = rows.slice(at + 1), side = rows[at].findIndex((_, i) => { const v = body.map(r => r[i]).filter(Boolean); return v.length > 0 && v.filter(isSide).length >= v.length / 2 })
+  if (side >= 0) {
+    const amt = c.amount >= 0 ? c.amount : [c.credit, c.debit].find(i => i >= 0 && i !== side) ?? -1
+    return body.map(r => ({ date: isoFrom(r[c.date] ?? ''), text: c.text >= 0 ? r[c.text] ?? '' : '', amount: isSide(r[side]) ? Math.abs(paise(r[amt])) * (/^c/i.test(r[side].trim()) ? 1 : -1) : 0 })).filter(l => l.date && l.amount)
+  }
   return rows.slice(at + 1).map(r => ({ date: isoFrom(r[c.date] ?? ''), text: c.text >= 0 ? r[c.text] ?? '' : '', amount: c.credit >= 0 || c.debit >= 0 ? Math.abs(paise(r[c.credit])) - Math.abs(paise(r[c.debit])) : paise(r[c.amount]) })).filter(l => l.date && l.amount)
 }
 

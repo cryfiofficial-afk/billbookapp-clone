@@ -2,18 +2,18 @@ import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import QRCode from 'qrcode'
 import { MessageCircle, Printer } from 'lucide-react'
-import { useStore } from '../store.ts'
+import { getState, useStore } from '../store.ts'
 import { Choice, Empty, Field, Form, Grid, Group, Page, SearchBox, Stepper, go, toast } from '../ui.tsx'
 import type { Business, Doc, Line, Party } from '../domain/types.ts'
-import { unitWord } from '../domain/types.ts'
+import { optOf, unitWord } from '../domain/types.ts'
 import { derive, partyLedger } from '../domain/ledger.ts'
 import { fromLink, toLink } from '../domain/files.ts'
 import type { Shared } from '../domain/files.ts'
 import { newBusiness } from '../domain/demo.ts'
 import { money, niceDate, qtyText, today } from '../domain/util.ts'
 import { waLink } from './Parties.tsx'
-import { Sheet } from './DocView.tsx'
-import { lineFor, startFrom } from './Docs.tsx'
+import { Sheet, payTo } from './DocView.tsx'
+import { lineFor, startFrom, withQty } from './Docs.tsx'
 import { SITE, openLink } from '../native.ts'
 
 const address = async (v: Shared) => `${SITE}/#/${v.t}/${await toLink(v)}`
@@ -21,7 +21,8 @@ export const copy = async (text: string) => { try { await navigator.clipboard.wr
 const send = (phone: string, text: string) => openLink(toast, waLink(phone, text))
 
 /** The bill, without what the goods cost us or who sold them. */
-export async function billLink(d: Doc, b: Business, due: number) {
+export async function billLink(d: Doc, shop: Business, due: number) {
+  const o = optOf(shop), b = { ...shop, ...payTo(shop, d, getState().accounts), phone: o.hidePhone ? '' : shop.phone, email: o.hideEmail ? '' : shop.email }
   const { name, phone, email, address: at, state, gstin, reg, upi, bank, terms, signatory, theme, opt } = b
   const { staffId, autoId, reason, ...rest } = d
   void staffId; void autoId; void reason
@@ -78,7 +79,7 @@ export function SharedShop({ code }: { code: string }) {
   const picked = v.i.filter(i => n[i[3]] > 0), total = picked.reduce((a, i) => a + Math.round(i[1] * n[i[3]]), 0)
   const order = async () => { const url = await address({ t: 'order', w: who.trim(), m: msg.trim(), i: picked.map(i => [i[3], n[i[3]]]) }); send(v.p, `New order from ${who.trim()}\n${picked.map(i => `${i[0]} × ${qtyText(n[i[3]])} ${unitWord(i[2])}`).join('\n')}\nTotal: about ${money(total)}${msg.trim() ? `\n${msg.trim()}` : ''}\n\nOpen in Galla: ${url}`) }
   return <Open><h1>{v.n}</h1><p className="sub">Choose what you want, then send the order on WhatsApp.</p><SearchBox value={q} onChange={setQ} label="Find an item" />
-    <section className="card"><ul className="rows">{v.i.filter(i => i[0].toLowerCase().includes(q.toLowerCase())).map(i => <li key={i[3]}><span>{i[0]}<small>{money(i[1])}{i[2] !== 'OTH' && ` for one ${unitWord(i[2])}`}</small></span>{n[i[3]] === undefined ? <button className="btn small" onClick={() => setN({ ...n, [i[3]]: 1 })}>Add</button> : <Stepper name={i[0]} value={n[i[3]]} onChange={x => { const m = { ...n, [i[3]]: x }; if (!x) delete m[i[3]]; setN(m) }} />}</li>)}</ul></section>
+    <section className="card"><ul className="rows">{v.i.filter(i => i[0].toLowerCase().includes(q.toLowerCase())).map(i => <li key={i[3]}><span>{i[0]}<small>{money(i[1])}{i[2] !== 'OTH' && ` for one ${unitWord(i[2])}`}</small></span>{n[i[3]] === undefined ? <button className="btn small" onClick={() => setN({ ...n, [i[3]]: 1 })}>Add</button> : <Stepper name={i[0]} value={n[i[3]]} onChange={x => setN({ ...n, [i[3]]: x })} onRemove={() => { const m = { ...n }; delete m[i[3]]; setN(m) }} />}</li>)}</ul></section>
     {picked.length > 0 && <Form className="card" onSave={() => void order()}><div className="grid"><Field label="Your name"><input required autoComplete="name" value={who} onChange={e => setWho(e.target.value)} /></Field><Field label="Message"><input autoComplete="off" value={msg} onChange={e => setMsg(e.target.value)} placeholder="If you want" /></Field></div><div className="modal-foot"><b className="grow">{picked.length} {picked.length === 1 ? 'item' : 'items'}, {money(total)}</b><button className="btn primary big"><MessageCircle />Send order</button></div></Form>}</Open>
 }
 /** The owner opens an order link: it becomes a new invoice or quotation, with our own prices. */
@@ -86,8 +87,8 @@ export function OrderPage({ code }: { code: string }) {
   const s = useStore(), v = useShared('order', code)
   if (!v) return null
   if (v === 'bad' || !Array.isArray(v.i)) return <Broken />
-  const p = s.parties.find(x => x.kind === 'customer' && x.name.toLowerCase() === String(v.w).toLowerCase()), lines = v.i.flatMap(([id, qty]): Line[] => { const i = s.items.find(x => x.id === id && !x.archived); return i && Number.isFinite(qty) && qty > 0 ? [{ ...lineFor(i, 'sale', s.business!, p?.id), qty }] : [] })
-  const make = (type: 'sale' | 'quote') => { startFrom({ lines, notes: '', partyId: p?.id ?? '' }); go(`/new/${type}?from=order`) }
+  const p = s.parties.find(x => x.kind === 'customer' && x.name.toLowerCase() === String(v.w).toLowerCase()), lines = v.i.flatMap(([id, qty]): Line[] => { const i = s.items.find(x => x.id === id && !x.archived); return i && Number.isFinite(qty) && qty > 0 ? [withQty(lineFor(i, 'sale', s.business!, p?.id), qty, i, p?.id ?? '')] : [] })
+  const make = (type: 'sale' | 'quote') => { startFrom({ lines, notes: '', partyId: p?.id ?? '', who: String(v.w ?? '') }); go(`/new/${type}?from=order`) }
   return <Page title={`Order from ${v.w || 'a customer'}`} sub={v.m || undefined} back="#/"><section className="card">{lines.length ? <Grid heads={[{ h: 'Item' }, { h: 'Quantity', r: true }, { h: 'Price', r: true }]} rows={lines.map((l, i) => ({ id: String(i), cells: [l.name, `${qtyText(l.qty)} ${unitWord(l.unit)}`, money(l.rate)] }))} /> : <Empty title="No items found" text="These items are not in your list any more." />}{lines.length < v.i.length && lines.length > 0 && <p className="note">{v.i.length - lines.length} items are not in your list any more, so they are left out.</p>}</section>
     {lines.length > 0 && <div className="actions"><button className="btn primary" onClick={() => make('sale')}>Make sales invoice</button><button className="btn" onClick={() => make('quote')}>Make quotation</button></div>}</Page>
 }

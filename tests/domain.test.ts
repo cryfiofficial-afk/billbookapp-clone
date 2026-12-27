@@ -88,6 +88,38 @@ test('walk-in and overpayment rules', () => {
   assert.throws(() => bill(base(), { type: 'purchase', partyId: '' }), /supplier/)
 })
 
+test('a cash bill made smaller gives the difference back', () => {
+  const w = { partyId: '', partyName: 'Cash customer' }, a = bill(base(), w, 11800), b = saveDoc(a.state, { ...draft({ ...w, lines: [line({ rate: 100 })] }), id: a.doc.id }, none), t = calc(b.doc).total
+  assert.ok(t < 11800); assert.equal(derive(b.state).cash, t); assert.equal(derive(b.state).due.get(b.doc.id), 0)
+})
+
+test('a cash bill can get a name and a new date later, and the money follows', () => {
+  const w = { partyId: '', partyName: 'Cash customer' }, a = bill(base(), w, 11800)
+  const d = saveDoc(a.state, { ...draft({ ...w, date: '2026-06-01' }), id: a.doc.id }, none); assert.equal(d.state.payments[0].date, '2026-06-01')
+  const n = saveDoc(a.state, { ...draft({ partyId: 'c' }), id: a.doc.id }, none), x = derive(n.state)
+  assert.equal(n.state.payments[0].partyId, 'c'); assert.equal(x.due.get(a.doc.id), 0); assert.equal(x.cash, 11800)
+})
+
+test('a discount on a cancelled bill is not an advance, and an old purchase does not change the newest cost', () => {
+  const a = bill(base(), {}, 0), p = addPayment(a.state, { dir: 'in', date: '2026-06-02', partyId: 'c', amount: 1000, disc: 500, mode: 'Cash', note: '', docId: a.doc.id })
+  const before = derive(base()).balance.get('c')!; assert.equal(derive(cancelDoc(p, a.doc.id)).balance.get('c'), before - 1000)
+  const buy = (s: State, date: string, rate: number, id?: string) => saveDoc(s, { ...draft({ type: 'purchase', partyId: 's', date, lines: [line({ rate })] }), ...(id ? { id } : {}) }, none)
+  const o = buy(base(), '2026-05-01', 5000), n = buy(o.state, '2026-06-01', 7000), cost = n.state.items.find(i => i.id === 'i')!.purchasePrice
+  assert.equal(buy(n.state, '2026-05-01', 6000, o.doc.id).state.items.find(i => i.id === 'i')!.purchasePrice, cost)
+})
+
+test('own bill numbers: changed, checked, and counted on from', () => {
+  const a = bill(base(), {}, 0), up = (n: string, x: object = {}) => saveDoc(a.state, { ...draft(x), id: a.doc.id }, none, n)
+  const b = up('inv/26-27/046'); assert.equal(b.doc.number, 'INV/26-27/046'); assert.equal(b.doc.id, a.doc.id)
+  assert.equal(nextNumber(b.state, 'sale', '2026-06-02').number, 'INV/26-27/047')
+  const c = up('VT-9'); assert.equal(c.doc.number, 'VT-9'); assert.equal(nextNumber(c.state, 'sale', '2026-06-02').number, 'INV/26-27/002')
+  assert.throws(() => saveDoc(b.state, draft(), none, 'INV/26-27/046'), /already used/)
+  assert.throws(() => up('has space'), /No spaces/); assert.throws(() => up('A2345678901234567'), /16/)
+  const d = saveDoc(a.state, draft(), none, 'INV/26-27/002'); assert.equal(nextNumber(d.state, 'sale', '2026-06-02').number, 'INV/26-27/003')
+  const e = saveDoc(a.state, draft(), none, 'SPECIAL-1'); assert.equal(nextNumber(e.state, 'sale', '2026-06-02').number, 'INV/26-27/002')
+  assert.equal(up('INV/25-26/009', { date: '2025-06-01' }).doc.fy, '25-26')
+})
+
 test('cancel keeps the number and the money', () => {
   const a = bill(base(), {}, 11800), s = cancelDoc(a.state, a.doc.id)
   assert.equal(derive(s).stock.get('i'), 10); assert.equal(derive(s).balance.get('c'), -11800)
@@ -100,8 +132,9 @@ test('editing: number stays, payments guard totals and party', () => {
   const a = bill(base(), {}, 11800)
   const e = saveDoc(a.state, { ...draft({ lines: [line({ qty: 2 })] }), id: a.doc.id }, none)
   assert.equal(e.doc.number, a.doc.number); assert.equal(derive(e.state).due.get(a.doc.id), 11800); assert.equal(derive(e.state).stock.get('i'), 8)
-  assert.throws(() => saveDoc(a.state, { ...draft({ lines: [line({ rate: 100 })] }), id: a.doc.id }, none), /more than the new total/)
-  assert.throws(() => saveDoc(a.state, { ...draft({ partyId: 's' }), id: a.doc.id }, none), /name on it cannot be changed/)
+  const less = saveDoc(a.state, { ...draft({ lines: [line({ rate: 100 })] }), id: a.doc.id }, none), was = derive(a.state).balance.get('c')!, d = derive(less.state)
+  assert.equal(d.due.get(a.doc.id), 0); assert.equal(d.balance.get('c'), was - (calc(a.doc).total - calc(less.doc).total)); assert.equal(d.cash, 11800) // the extra stays as an advance
+  const m = saveDoc(a.state, { ...draft({ partyId: 's', partyName: 'S' }), id: a.doc.id }, none); assert.equal(m.state.payments.at(-1)!.partyId, 's'); assert.equal(derive(m.state).due.get(a.doc.id), 0); assert.equal(derive(m.state).cash, 11800)
   assert.throws(() => saveDoc(a.state, { ...draft({ date: '2025-06-01' }), id: a.doc.id }, none), /financial year/)
 })
 

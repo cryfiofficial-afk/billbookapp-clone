@@ -2,7 +2,7 @@ import { DOC, isBack, optOf, stockQty } from './types.ts'
 import type { Doc, Expense, State } from './types.ts'
 import { calc } from './calc.ts'
 import { derive, partyLedger, paySlip, placeKey, staffDue } from './ledger.ts'
-import { STATES, addDays, daysBetween, niceDate, round, today } from './util.ts'
+import { STATES, addDays, cmp, daysBetween, isoDate, niceDate, round, today } from './util.ts'
 
 export interface Col { label: string; type?: 'money' | 'num' }
 export interface Table { title: string; note?: string; cols: Col[]; rows: (string | number)[][]; total?: (string | number)[] }
@@ -144,7 +144,7 @@ function stock(s: State): Table[] {
     rows: s.items.filter(i => i.kind === 'product' && !i.archived).map(i => { const q = st.get(i.id) ?? 0; return [i.name, i.sku, q, i.unit, i.purchasePrice, i.salePrice, Math.round(Math.max(0, q) * i.purchasePrice)] }),
   })].map(t => ({ ...t, total: t.total?.map((v, i) => (i === 4 || i === 5 ? '' : v)) }))
 }
-export const stockValue = (s: State, at = optOf(s.business).valueAt) => { const st = derive(s).stock; return s.items.reduce((a, i) => a + (i.kind === 'product' ? Math.round(Math.max(0, st.get(i.id) ?? 0) * (at === 'sell' ? i.salePrice : i.purchasePrice)) : 0), 0) }
+export const stockValue = (s: State, at = optOf(s.business).valueAt) => { const st = derive(s).stock; return s.items.reduce((a, i) => a + (i.kind === 'product' && !i.archived ? Math.round(Math.max(0, st.get(i.id) ?? 0) * (at === 'sell' ? i.salePrice : i.purchasePrice)) : 0), 0) }
 
 function itemProfit(s: State, a: string, b: string): Table[] {
   const m = new Map<string, (string | number)[]>()
@@ -241,7 +241,7 @@ const statement = (s: State, a: string, b: string, f: Filter = {}): Table[] => {
 }
 const byCategory = (s: State, a: string, b: string): Table[] => { const cat = groupOf(s)
   return [sumCols({ title: 'Sales by category', note: 'Net of returns.', cols: [T('Category'), N('Quantity'), M('Taxable'), M('GST'), M('Total')], rows: tally(linesOf(s, a, b, ...SALES).map(x => { const c = cat(x.l.itemId); return [c, c, x.k * x.qty, x.k * x.c.taxable, x.k * x.c.tax, x.k * x.c.total] }), 1) })] }
-const audit = (s: State, a: string, b: string): Table[] => [{ title: 'Audit trail', note: 'Every change, and the device it was made on. Starts from the day this was added.', cols: [T('Date'), T('Time'), T('Device'), T('What changed')], rows: s.logs.filter(l => within(l.at.slice(0, 10), a, b)).sort((x, y) => y.at.localeCompare(x.at)).map(l => [niceDate(l.at.slice(0, 10)), l.at.slice(11, 16), l.who, l.what]) }]
+const audit = (s: State, a: string, b: string): Table[] => [{ title: 'Audit trail', note: 'Every change, and the device it was made on. Starts from the day this was added.', cols: [T('Date'), T('Time'), T('Device'), T('What changed')], rows: s.logs.map(l => { const t = new Date(l.at); return { l, day: isoDate(t), time: `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` } }).filter(x => within(x.day, a, b)).sort((x, y) => cmp(y.l.at, x.l.at)).map(x => [niceDate(x.day), x.time, x.l.who, x.l.what]) }]
 
 /** Everything the shop owns against what it owes. Profit is what makes the two sides meet, so it is worked out from them. */
 export function balance(s: State) {

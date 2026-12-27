@@ -10,9 +10,10 @@ interface Paper {
   open(o: { url: string }): Promise<void>
   scan(): Promise<{ code: string }>
   contact(): Promise<{ name: string; phone: string }>
-  unlock(): Promise<{ ok: boolean }>
+  unlock(): Promise<{ ok: boolean; secure?: boolean }>
 }
-const paper = registerPlugin<Paper>('Paper')
+const plugin = registerPlugin<Paper>('Paper')
+const paper: Paper = { print: o => { used = Date.now(); return plugin.print(o) }, pdf: o => { used = Date.now(); return plugin.pdf(o) }, save: o => { used = Date.now(); return plugin.save(o) }, open: o => plugin.open(o), scan: () => { used = Date.now(); return plugin.scan() }, contact: () => { used = Date.now(); return plugin.contact() }, unlock: () => { used = Date.now(); return plugin.unlock() } }
 export const isApp = Capacitor.isNativePlatform()
 
 /** Links sent to customers must open the website, not a page inside this phone. */
@@ -51,7 +52,21 @@ export async function pickContact() {
 /** App lock: asks for the phone's own fingerprint or screen lock. */
 export const lockOn = () => { try { return isApp && localStorage.getItem('galla-lock') === '1' } catch { return false } }
 export const setLock = (on: boolean) => { try { localStorage.setItem('galla-lock', on ? '1' : '') } catch { /* stays off */ } }
+/** False when the phone itself has no PIN, pattern or fingerprint, so the lock would never ask. */
+export const phoneIsSafe = async () => { try { const r = await paper.unlock(); return { ok: r.ok, secure: r.secure !== false } } catch { return { ok: false, secure: true } } }
 export const unlock = async () => { try { return (await paper.unlock()).ok } catch { return true } } // never lock the owner out by a fault
+
+/** Calls `f` when the app comes back after a minute away. Our own print, share and scan screens do not count. */
+export function onReturn(f: () => void) {
+  if (!isApp) return
+  let left = 0
+  const h = App.addListener('appStateChange', ({ isActive }) => {
+    if (!isActive) left = Date.now() - used < 3000 ? 0 : Date.now()
+    else { if (left && Date.now() - left > 60000) f(); left = 0 }
+  })
+  return () => { void h.then(x => x.remove()) }
+}
+let used = 0 // when one of our own outside screens was opened last
 
 /** The phone's own Back button, and order links opened from WhatsApp. */
 export function startApp(back: () => boolean) {

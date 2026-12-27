@@ -7,7 +7,7 @@ import type { Business, Doc, DocType, Item, Line, Mode, Party } from '../domain/
 import { calc, calcBill } from '../domain/calc.ts'
 import { derive, lastPrices, nextNumber, placeKey, priceFor, saveDoc, statusOf } from '../domain/ledger.ts'
 import type { Draft } from '../domain/ledger.ts'
-import { STATES, addDays, money, niceDate, qtyText, stockText, today } from '../domain/util.ts'
+import { cmp, STATES, addDays, money, niceDate, qtyText, stockText, today } from '../domain/util.ts'
 import { PartyForm, StateSelect } from './Parties.tsx'
 import { ItemForm } from './Items.tsx'
 import { PayWith } from './Money.tsx'
@@ -32,13 +32,16 @@ const SAY: Record<DocType, { about: string; pays: [string, string, string] }> = 
   debitNote: { about: 'Reduces what you owe a supplier, without goods going back', pays: ['Got all money back', 'Got some back', 'Reduce what we owe'] },
 }
 
+const found = new WeakMap<Doc, string>()
+/** Everything a bill can be found by. Kept, so typing in the search box stays quick. */
+const words = (d: Doc) => { let t = found.get(d); if (t === undefined) found.set(d, (t = `${d.number} ${d.partyName} ${d.partyPhone} ${d.refNo} ${d.poNo ?? ''} ${d.lines.map(l => l.name).join(' ')}`.toLowerCase())); return t }
 type Paid = 'all' | 'paid' | 'unpaid' | 'cancelled'
 export function DocList({ type }: { type: DocType }) {
   const s = useStore(), now = today(), due = derive(s).due, k = DOC[type], bill = type === 'sale' || type === 'purchase'
   const [q, setQ] = useState(''), [f, setF] = useState<Paid>('all'), [range, setRange] = useState(allTime), [sel, setSel] = useState<string[] | null>(null)
-  const all = s.docs.filter(d => d.type === type), inTime = all.filter(d => d.date >= range.from && d.date <= range.to && `${d.number} ${d.partyName} ${d.partyPhone} ${d.refNo} ${d.poNo ?? ''} ${d.lines.map(l => l.name).join(' ')}`.toLowerCase().includes(q.toLowerCase()))
+  const all = s.docs.filter(d => d.type === type), inTime = all.filter(d => d.date >= range.from && d.date <= range.to && (!q || words(d).includes(q.toLowerCase())))
   const left = (d: Doc) => due.get(d.id) ?? 0, live = inTime.filter(d => !d.cancelled), total = live.reduce((a, d) => a + calc(d).total, 0), unpaid = live.reduce((a, d) => a + left(d), 0)
-  const list = inTime.filter(d => f === 'all' || (f === 'cancelled' ? d.cancelled : !d.cancelled && (f === 'paid') === (left(d) <= 0))).sort((a, b) => b.date.localeCompare(a.date) || b.seq - a.seq)
+  const list = inTime.filter(d => f === 'all' || (f === 'cancelled' ? d.cancelled : !d.cancelled && (f === 'paid') === (left(d) <= 0))).sort((a, b) => cmp(b.date, a.date) || b.seq - a.seq)
   const phone = usePhone(), [find, setFind] = useState(false), make = <a className="btn primary" href={`#/new/${type}`}><Plus />{type === 'sale' ? 'Bill / Invoice' : `Create ${k.simple}`}</a>, card = (v: Paid, l: string, n: number, c = '') => <button type="button" aria-pressed={f === v} onClick={() => setF(f === v ? 'all' : v)}><span>{l}</span><b className={c}>{money(n)}</b></button>
   const tick = (id: string) => setSel(x => x!.includes(id) ? x!.filter(y => y !== id) : [...x!, id])
   return <Page title={k.simples} sub={SAY[type].about} tools={phone && all.length > 0 && <button type="button" className="icon-btn" aria-label="Search" aria-expanded={find} onClick={() => { setFind(!find); setQ('') }}><Search /></button>} actions={<>{list.length > 0 && k.side === 'sale' && <button className="btn" onClick={() => setSel(sel ? null : [])}><Printer />{sel ? 'Stop choosing' : 'Print many'}</button>}{make}</>}>
@@ -46,7 +49,7 @@ export function DocList({ type }: { type: DocType }) {
     {all.length > 0 && <>{bill && <section className="figures">{card('all', type === 'sale' ? 'Total Sales' : 'Total Purchases', total)}{card('paid', 'Paid', total - unpaid, 'in')}{card('unpaid', 'Unpaid', unpaid, 'out')}</section>}
       <div className="filters">{(!phone || find) && <SearchBox value={q} onChange={setQ} label="Find by party, number or item" />}<RangePick value={range} onChange={setRange} all />{all.some(d => d.cancelled) && <div className="chips"><button aria-pressed={f === 'cancelled'} onClick={() => setF(f === 'cancelled' ? 'all' : 'cancelled')}>Cancelled</button></div>}</div></>}
     {sel && <div className="note picked"><span>{sel.length} chosen</span><button className="btn small" onClick={() => setSel(list.map(d => d.id))}>Choose all {list.length}</button><button className="btn small primary" disabled={!sel.length} onClick={() => printPage(toast, 'Invoices')}>Print or save PDF</button></div>}
-    {phone && !sel && list.length > 0 ? <Deals list={list} /> : <section className="card noprint">{list.length ? <Grid heads={[{ h: k.side === 'sale' ? 'Customer' : 'Supplier' }, { h: 'Date', wide: true }, { h: 'Number', wide: true }, ...(bill ? [{ h: 'Due by', wide: true }] : []), { h: 'Amount', r: true }, { h: 'Status', r: true }]} rows={list.map(d => ({ id: d.id, ...(sel ? { run: () => tick(d.id) } : { href: `#/doc/${d.id}` }), off: d.cancelled && !sel, cells: [<>{sel && (sel.includes(d.id) ? <SquareCheckBig className="tick" aria-label="Chosen" /> : <Square className="tick" aria-label="Not chosen" />)}{d.partyName}<small className="thin">{niceDate(d.date)}, {d.number}</small></>, niceDate(d.date), d.number, ...(bill ? [left(d) > 0 && !d.cancelled ? niceDate(d.dueDate) : ''] : []), <>{money(calc(d).total)}{left(d) > 0 && left(d) < calc(d).total && !d.cancelled && <small>{money(left(d))} left</small>}</>, <Badge key="s" s={statusOf(s, d, now)} />] }))} />
+    {phone && !sel && list.length > 0 ? <Deals list={list} /> : <section className="card noprint">{list.length ? <Grid heads={[{ h: k.side === 'sale' ? 'Customer' : 'Supplier' }, { h: 'Date', wide: true }, { h: 'Number', wide: true }, ...(bill ? [{ h: 'Due by', wide: true }] : []), { h: 'Amount', r: true }, { h: 'Status', r: true }]} rows={list.map(d => ({ id: d.id, ...(sel ? { run: () => tick(d.id) } : { href: `#/doc/${d.id}` }), off: d.cancelled && !sel, cells: () => [<>{sel && (sel.includes(d.id) ? <SquareCheckBig className="tick" aria-label="Chosen" /> : <Square className="tick" aria-label="Not chosen" />)}{d.partyName}<small className="thin">{niceDate(d.date)}, {d.number}</small></>, niceDate(d.date), d.number, ...(bill ? [left(d) > 0 && !d.cancelled ? niceDate(d.dueDate) : ''] : []), <>{money(calc(d).total)}{left(d) > 0 && left(d) < calc(d).total && !d.cancelled && <small>{money(left(d))} left</small>}</>, <Badge key="s" s={statusOf(s, d, now)} />] }))} />
       : all.length ? <Empty title="Nothing found" text="Try another name, or choose other dates." /> : <Empty title="Nothing here yet" text={`${SAY[type].about}.`}>{!phone && make}</Empty>}</section>}
     {sel && <div className="many">{s.docs.filter(d => sel.includes(d.id)).map(d => <Sheet key={d.id} d={d} b={s.business!} due={left(d)} />)}</div>}
   </Page>
@@ -56,11 +59,11 @@ const SORTS: [string, string][] = [['', 'All transactions'], ...(['sale', 'quote
 /** Every kind of paper in one list, newest first. */
 export function AllDeals({ start = '' }: { start?: string }) {
   const s = useStore(), staff = !!staffMode(), [kind, setKind] = useState(start), [range, setRange] = useState(allTime), [q, setQ] = useState(''), [n, setN] = useState(40)
-  const list = allDeals(s, kind, !staff).filter(x => x.date >= range.from && x.date <= range.to && x.text.toLowerCase().includes(q.trim().toLowerCase()))
+  const list = allDeals(s, kind, !staff).filter(x => x.date >= range.from && x.date <= range.to && (!q.trim() || x.text().toLowerCase().includes(q.trim().toLowerCase())))
   return <Page title={start ? 'Recover Deleted Invoices' : 'Transactions'} back={start ? '#/more' : '#/'}><RangePick value={range} onChange={setRange} all />
     <label className="bigsearch"><Search aria-hidden /><input autoComplete="off" aria-label="Find by party or number" placeholder="Find by party or number" value={q} onChange={e => setQ(e.target.value)} /></label>
     <div className="pills"><Choice label="Transaction Type" face={<>{kind ? SORTS.find(x => x[0] === kind)![1] : 'Transaction Type'}<ChevronDown aria-hidden /></>} value={kind} options={SORTS.filter(x => !staff || x[0] !== 'expense')} onChange={setKind} /></div>
-    {list.length ? <ul className="deals">{list.slice(0, n).map(x => x.el)}</ul> : <section className="card"><Empty title={kind === 'cancelled' ? 'No cancelled invoices' : 'Nothing found'} text={kind === 'cancelled' ? 'Invoices you cancel are kept here. Open one and choose Make a copy to use it again.' : 'Try another type, name or date.'} /></section>}
+    {list.length ? <ul className="deals">{list.slice(0, n).map(x => x.el())}</ul> : <section className="card"><Empty title={kind === 'cancelled' ? 'No cancelled invoices' : 'Nothing found'} text={kind === 'cancelled' ? 'Invoices you cancel are kept here. Open one and choose Make a copy to use it again.' : 'Try another type, name or date.'} /></section>}
     {list.length > n && <button type="button" className="btn" onClick={() => setN(n + 60)}>Show more</button>}</Page>
 }
 
@@ -81,22 +84,22 @@ export const withParty = (p: Party, b: Business) => ({ partyId: p.id, partyName:
 const charge = (gst: number, name = ''): Line => ({ itemId: '', name, hsn: '', unit: 'OTH', qty: 1, rate: 0, inclusive: false, disc: 0, gst, cost: 0 })
 
 /** Hands lines from another screen (an online order) to the next new bill. */
-let waiting: Pick<Draft, 'lines' | 'notes' | 'partyId'> | null = null
+let waiting: Pick<Draft, 'lines' | 'notes' | 'partyId'> & { who?: string } | null = null
 export const startFrom = (x: typeof waiting) => { waiting = x }
 
 /** All items on one screen, to tap and add. For phones. */
-function AddItems({ lines, price, stock, total, sale, onAdd, onQty, onEdit, onCreate, onSave, onClose }: { lines: Line[]; price: (i: Item) => number; stock: Map<string, number>; total: number; sale: boolean; onAdd: (i: Item) => void; onQty: (id: string, n: number) => void; onEdit: (i: Item) => void; onCreate: (name: string) => void; onSave: () => void; onClose: () => void }) {
+function AddItems({ lines, price, stock, total, sale, onAdd, onQty, onRemove, onEdit, onCreate, onSave, onClose }: { onRemove: (id: string) => void; lines: Line[]; price: (i: Item) => number; stock: Map<string, number>; total: number; sale: boolean; onAdd: (i: Item) => void; onQty: (id: string, n: number) => void; onEdit: (i: Item) => void; onCreate: (name: string) => void; onSave: () => void; onClose: () => void }) {
   const s = useStore(), [q, setQ] = useState(''), [shown, setShown] = useState(60), k = q.trim().toLowerCase(), live = s.items.filter(i => !i.archived), list = live.filter(i => `${i.name} ${i.sku} ${i.category} ${Object.values(i.fields ?? {}).join(' ')}`.toLowerCase().includes(k)).sort((a, b) => a.name.localeCompare(b.name)), n = lines.length
   const scan = () => scanCode().then(c => { if (!c) return; const i = live.find(x => x.sku.toLowerCase() === c.toLowerCase()); if (i) { onAdd(i); toast(`${i.name} added`) } else { setQ(c); toast(`No item has the code ${c}.`, true) } }, e => toast((e as Error).message, true))
   return <Modal full look="pick-items" title="Add Items" onClose={onClose} head={<><label className="bigsearch"><Search aria-hidden /><input autoComplete="off" aria-label="Search by Item Name" placeholder="Search by Item Name" value={q} onChange={e => setQ(e.target.value)} /></label>{isApp && <button type="button" className="icon-btn" aria-label="Scan barcode" onClick={() => void scan()}><ScanLine /></button>}</>}>
     <div className="new-item"><button type="button" className="pill" onClick={() => onCreate(q.trim())}><Plus aria-hidden />Create New Item</button></div>
     <ul className="wares">{list.slice(0, shown).map(i => { const l = lines.find(x => x.itemId === i.id), have = stock.get(i.id) ?? 0; return <li key={i.id}><Letter tint name={i.name} picture={i.picture} /><span><b>{i.name}</b><button type="button" className="rate" aria-label={`Price of ${i.name}`} onClick={() => { if (!l) onAdd(i); onEdit(i) }}><u>{money(l ? l.rate : price(i))}/{l ? l.unit : i.unit}</u><ChevronDown aria-hidden /></button>{i.kind === 'product' && <small className={have <= i.lowStock ? 'low' : ''}>Stock: {stockText(have)}{i.unit}</small>}</span>
-      {l ? <div className="have"><button type="button" className="edit" aria-label={`Edit ${i.name}`} onClick={() => onEdit(i)}>Edit</button><Stepper name={i.name} value={l.qty} onChange={v => onQty(i.id, v)} /></div> : <button type="button" className="add" onClick={() => onAdd(i)} aria-label={`Add ${i.name}`}>Add<Plus aria-hidden /></button>}</li> })}</ul>
+      {l ? <div className="have"><button type="button" className="edit" aria-label={`Edit ${i.name}`} onClick={() => onEdit(i)}>Edit</button><Stepper name={i.name} value={l.qty} onChange={v => onQty(i.id, v)} onRemove={() => onRemove(i.id)} /></div> : <button type="button" className="add" onClick={() => onAdd(i)} aria-label={`Add ${i.name}`}>Add<Plus aria-hidden /></button>}</li> })}</ul>
     {!list.length && <Empty title="Nothing found" text="Try a shorter name, or create it as a new item." />}{list.length > shown && <button type="button" className="btn" onClick={() => setShown(shown + 100)}>Show more</button>}
     {n > 0 && <div className="picked-bar"><p><span>{n} {n === 1 ? 'item' : 'items'}</span><b>{money(total)}</b></p><div><button type="button" onClick={onClose}><b>Add more details</b><small>Additional charges, Round off...</small></button><button type="button" className="btn primary" onClick={onSave}>{sale ? 'Generate Bill' : 'Save'}</button></div></div>}</Modal>
 }
 export function DocForm({ type, edit, from = '', party = '' }: { type: DocType; edit?: Doc; from?: string; party?: string }) {
-  const s = useStore(), b = s.business!, k = DOC[type], say = SAY[type], buy = k.side === 'purchase', isReturn = type === 'saleReturn' || type === 'purchaseReturn', isNote = type === 'creditNote' || type === 'debitNote', o = optOf(b)
+  const s = useStore(), b = s.business!, k = DOC[type], say = SAY[type], buy = k.side === 'purchase', isReturn = type === 'saleReturn' || type === 'purchaseReturn', isNote = type === 'creditNote' || type === 'debitNote', cashOk = type === 'sale' || type === 'saleReturn', o = optOf(b)
   const [d, set] = useState<Draft>(() => {
     if (edit) return edit
     const src = s.docs.find(x => x.id === from), p = s.parties.find(x => x.id === party), base = blank(type, b)
@@ -106,33 +109,37 @@ export function DocForm({ type, edit, from = '', party = '' }: { type: DocType; 
     return p ? { ...base, ...withParty(p, b), ...(base.dueDate && p.creditDays ? { dueDate: addDays(base.date, p.creditDays) } : {}) } : base
   })
   // On a computer nothing is chosen at first, so credit is never given by accident. On a phone a bill starts unpaid, and the money is recorded after it.
-  const phone = usePhone(), [cash, setCash] = useState(!phone || !!edit || !!from), [editing, setEditing] = useState(''), [when, setWhen] = useState(false), [quick, setQuick] = useState(false)
+  const phone = usePhone(), [cash, setCash] = useState(!phone || !!edit || (!!from && from !== 'order')), [editing, setEditing] = useState(''), [when, setWhen] = useState(false), [quick, setQuick] = useState(false)
   const [how, setHow] = useState<'full' | 'part' | 'later' | ''>(edit || phone ? 'later' : ''), [paid, setPaid] = useState(0), [way, setWay] = useState<{ mode: Mode; acc: string }>({ mode: 'Cash', acc: '' }), [pts, setPts] = useState(0), [offBy, setOffBy] = useState<'pc' | 'rs'>('pc'), [more, setMore] = useState(-1)
-  const [newParty, setNewParty] = useState<string | null>(null), [newItem, setNewItem] = useState<string | null>(null)
+  const [newParty, setNewParty] = useState<string | null>(() => (!edit && from === 'order' && waiting && !waiting.partyId ? waiting.who || null : null)), [newItem, setNewItem] = useState<string | null>(null)
   const [items, setItems] = useState(false), [first] = useState(d), [leave, setLeave] = useState(false)
-  useGuard(d !== first && d.lines.length > 0, () => setLeave(true))
+  const [num, setNum] = useState(edit?.number ?? '')
+  useGuard((d !== first || num !== (edit?.number ?? '')) && d.lines.length > 0, () => setLeave(true))
   const up = (x: Partial<Draft>) => set(o => ({ ...o, ...x }))
   const line = (i: number, x: Partial<Line>) => up({ lines: d.lines.map((l, j) => (j === i ? { ...l, ...x } : l)) })
-  const c = calcBill(d), der = derive(s), st = der.stock, itemOf = (id: string) => s.items.find(x => x.id === id), who = s.parties.find(x => x.id === d.partyId), days = who?.creditDays || b.dueDays
+  const c = calcBill(d), der = derive(s), st = der.stock, itemOf = (id: string) => s.items.find(x => x.id === id), who = s.parties.find(x => x.id === d.partyId)
   const already = edit ? s.payments.filter(p => p.docId === edit.id).reduce((a, p) => a + settles(p), 0) : 0
-  const walkIn = !d.partyId && !buy, left = Math.max(0, c.total - already), ask = !!k.pay && !walkIn && left > 0
+  // Money already set against this bill from an advance or a payment on account
+  const cleared = edit && (type === 'sale' || type === 'purchase') ? Math.max(0, calc(edit).total - already - (der.due.get(edit.id) ?? 0)) : 0
+  const walkIn = !d.partyId && cashOk, left = Math.max(0, c.total - already - cleared), ask = !!k.pay && !walkIn && left > 0
   const points = type === 'sale' && !edit && o.loyalty ? Math.min(der.points.get(d.partyId) ?? 0, Math.floor(left / 100)) : 0, used = Math.min(pts, points)
   const pay = !k.pay ? 0 : walkIn || how === 'full' ? left - used * 100 : how === 'part' ? paid : 0
   const pick = (p?: Party) => p ? up({ ...withParty(p, b), shipTo: '', ...(d.dueDate ? { dueDate: addDays(d.date, p.creditDays || b.dueDays) } : {}), ...(buy ? {} : { lines: d.lines.map(l => { const i = itemOf(l.itemId), per = l.per || 1; return i && l.rate === Math.round(priceFor(i, '', l.qty * per) * per) ? { ...l, rate: Math.round(priceFor(i, p.id, l.qty * per) * per) } : l }) }) }) : up({ shipTo: '', partyId: '', partyName: 'Cash customer', partyPhone: '', partyGstin: '', partyAddress: '', stateCode: b.state, interstate: false })
   const addItem = (i: Item) => set(o => { const at = o.lines.findIndex(l => l.itemId === i.id); return { ...o, lines: at >= 0 ? o.lines.map((l, j) => (j === at ? (buy ? { ...l, qty: l.qty + 1 } : withQty(l, l.qty + 1, i, o.partyId)) : l)) : [...o.lines, lineFor(i, type, b, o.partyId)] } })
   const setQty = (i: number, qty: number) => line(i, buy ? { qty } : withQty(d.lines[i], qty, itemOf(d.lines[i].itemId), d.partyId))
-  const setUnit = (i: number, alt: boolean) => { const l = d.lines[i], it = itemOf(l.itemId)!, per = alt ? 1 / it.altRate! : 1; line(i, { unit: alt ? it.altUnit! : it.unit, per: alt ? per : undefined, rate: Math.round((l.rate / (l.per || 1)) * per) }) }
+  const usual = (i: Item, per: number, qty: number) => Math.round((buy ? i.purchasePrice : priceFor(i, d.partyId, qty * per)) * per)
+  const setUnit = (i: number, alt: boolean) => { const l = d.lines[i], it = itemOf(l.itemId)!, per = alt ? 1 / it.altRate! : 1; line(i, { unit: alt ? it.altUnit! : it.unit, per: alt ? per : undefined, rate: l.rate === usual(it, l.per || 1, l.qty) ? usual(it, per, l.qty) : Math.round((l.rate / (l.per || 1)) * per) }) }
   const save = (again = false) => {
-    if (!d.partyId && (buy || !cash)) { setItems(false); return toast(buy ? 'Choose the supplier first.' : 'Choose the party first.', true) }
+    if (!d.partyId && (!cashOk || !cash)) { setItems(false); return toast(buy ? 'Choose the supplier first.' : 'Choose the party first.', true) }
     if (!d.lines.length) return toast('Add at least one item.', true)
     if (ask && !how) return toast('Choose how much is paid, under Payment.', true)
     if (ask && how === 'part' && !paid) return toast('Enter how much was paid.', true)
-    try { const r = saveDoc(getState(), d, [{ amount: pay, ...way }, ...(used ? [{ amount: 0, mode: 'Cash' as Mode, disc: used * 100, pts: used }] : [])]); commit(r.state); toast(`Saved. Number ${r.doc.number}`); go(again ? `/new/${type}?n=${r.doc.id}` : `/doc/${r.doc.id}`) } catch (e) { toast((e as Error).message, true) }
+    try { const r = saveDoc(getState(), d, [{ amount: pay, ...way }, ...(used ? [{ amount: 0, mode: 'Cash' as Mode, disc: used * 100, pts: used }] : [])], num); commit(r.state); toast(`Saved. Number ${r.doc.number}`); go(again ? `/new/${type}?n=${r.doc.id}` : `/doc/${r.doc.id}`) } catch (e) { toast((e as Error).message, true) }
   }
-  const locked = !!d.linkedId || already > 0
+  const locked = (isReturn || isNote) && !!d.linkedId
   const people = s.parties.filter(p => p.kind !== 'transporter' && !p.off).sort((x, y) => Number(y.kind === (buy ? 'supplier' : 'customer')) - Number(x.kind === (buy ? 'supplier' : 'customer')) || x.name.localeCompare(y.name))
   const full = d.lines.length > 0 || !!edit, balance = der.balance.get(d.partyId) ?? 0, dueIn = d.dueDate ? Math.round((Date.parse(d.dueDate) - Date.parse(d.date)) / 864e5) : 0
-  const detail = (l: Line, i: number) => { const it = itemOf(l.itemId), seen = o.lastPrices ? lastPrices(s, d.partyId, l.itemId, k.side === 'sale' ? 'sale' : 'purchase') : []
+  const detail = (l: Line, i: number) => { const it = itemOf(l.itemId), seen = o.lastPrices ? lastPrices(s, d.partyId, l.itemId, k.side === 'sale' ? 'sale' : 'purchase').filter(x => x.unit === l.unit) : []
     const lots = o.batch && it ? [...der.batches].filter(([key, v]) => key.startsWith(`${it.id}|`) && (v.qty > 0 || key.endsWith(`|${l.batch}`))).map(([key, v]) => ({ no: key.slice(it.id.length + 1), ...v })).sort((x, y) => (x.exp || '9').localeCompare(y.exp || '9')) : []
     return <div className="lmore grid">
                 {seen.length > 0 && <Group label="Last prices for this party. Tap to use" wide><div className="chips">{seen.map((x, j) => <button type="button" key={j} onClick={() => line(i, { rate: x.rate, inclusive: x.inclusive })}>{money(x.rate)}<small>{niceDate(x.date)}</small></button>)}</div></Group>}
@@ -140,27 +147,30 @@ export function DocForm({ type, edit, from = '', party = '' }: { type: DocType; 
                 <Field label="Discount %"><NumInput aria-label={`Discount on ${l.name}`} value={l.disc} onChange={v => line(i, { disc: v })} /></Field>
                 {o.free && l.itemId && <Field label="Free quantity"><NumInput value={l.free ?? 0} onChange={v => line(i, { free: Math.abs(v) || undefined })} /></Field>}
                 {d.taxed && <><Group label="GST rate"><Choice label={`GST on ${l.name || 'this charge'}`} value={String(l.gst)} options={GST_RATES.map(r => [String(r), r ? `${r}%` : 'No GST (0%)'])} onChange={v => line(i, { gst: Number(v) })} /></Group>
-                  {!l.itemId && <Field label="SAC code"><input inputMode="numeric" maxLength={8} autoComplete="off" value={l.hsn} onChange={e => line(i, { hsn: e.target.value.replace(/\D/g, '') })} /></Field>}
+                  {<Field label={l.itemId && it?.kind !== 'service' ? 'HSN code' : 'SAC code'}><input inputMode="numeric" maxLength={8} autoComplete="off" value={l.hsn} onChange={e => line(i, { hsn: e.target.value.replace(/\D/g, '') })} /></Field>}
                   <Group label="The price you typed is" wide><Seg label="The price you typed is" value={l.inclusive ? 'in' : 'ex'} options={[['in', 'With GST'], ['ex', 'Without GST']]} onChange={v => line(i, { inclusive: v === 'in' })} /></Group></>}
                 {o.batch && l.itemId && (k.stock > 0 && !isReturn ? <><Field label="Batch number"><input autoComplete="off" value={l.batch ?? ''} onChange={e => line(i, { batch: e.target.value.trim() || undefined })} /></Field><Group label="Made on"><DateField label="Made on" none="Not known" value={l.mfg ?? ''} onChange={v => line(i, { mfg: v })} /></Group><Group label="Expires on"><DateField label="Expires on" none="No expiry" value={l.exp ?? ''} onChange={v => line(i, { exp: v })} /></Group></>
                   : lots.length > 0 && <Group label="Batch"><Choice label="Batch" value={l.batch ?? ''} options={[['', 'No batch'], ...lots.map((x): [string, string, string] => [x.no, x.no, `${qtyText(x.qty)} in stock${x.exp ? `, expires ${niceDate(x.exp)}` : ''}`])]} onChange={v => line(i, { batch: v || undefined, exp: lots.find(x => x.no === v)?.exp, mfg: lots.find(x => x.no === v)?.mfg })} /></Group>)}
                 {o.serial && l.itemId && <Field label="Serial or IMEI numbers" hint="One in each line, or with commas" wide><textarea rows={2} value={l.serials ?? ''} onChange={e => line(i, { serials: e.target.value || undefined })} /></Field>}
                 {l.itemId && <Field label="Description to print" wide><textarea rows={2} value={l.about ?? ''} onChange={e => line(i, { about: e.target.value || undefined })} /></Field>}</div> }
-  const number = edit?.number ?? `Number ${nextNumber(s, type, d.date || today()).number}`
-  return <Page title={`${edit ? 'Edit' : 'Create'} ${type === 'sale' ? 'Bill / Invoice' : k.simple}`} sub={phone ? undefined : number} back={edit ? `#/doc/${edit.id}` : `#/docs/${type}`} tools={phone && !staffMode() && <button type="button" className="icon-btn" aria-label="Quick invoice settings" onClick={() => setQuick(true)}><FileCog /></button>}>
+  const auto = edit?.number ?? nextNumber(s, type, d.date || today()).number, number = num.trim().toUpperCase() || auto
+  const numberBox = <Field label={type === 'sale' ? 'Invoice number' : `${k.simple} number`} hint={edit ? undefined : 'Given by itself. Change it only if you want another number.'}><input autoComplete="off" autoCapitalize="characters" maxLength={16} placeholder={auto} value={num} onChange={e => setNum(e.target.value.toUpperCase())} /></Field>
+  return <Page title={`${edit ? 'Edit' : 'Create'} ${type === 'sale' ? 'Bill / Invoice' : k.simple}`} sub={phone ? undefined : edit ? number : `Number ${number}`} back={edit ? `#/doc/${edit.id}` : `#/docs/${type}`} tools={phone && !staffMode() && <button type="button" className="icon-btn" aria-label="Quick invoice settings" onClick={() => setQuick(true)}><FileCog /></button>}>
     <Form className={phone ? 'bill strips' : 'bill'} onSave={() => save()}>
-      {phone && <section className="row"><div><b className="num">{titled(type)} #{edit?.number ?? nextNumber(s, type, d.date || today()).number}</b><span>{niceDate(d.date)}{d.dueDate && (!!d.partyId || !cash) && <small className="inl"> - {dueIn} day(s) to due</small>}</span></div><button type="button" className="mini-btn" aria-label="Edit date" onClick={() => setWhen(true)}>Edit</button></section>}
+      {phone && <section className="row"><div><b className="num">{titled(type)} #{number}</b><span>{niceDate(d.date)}{d.dueDate && (!!d.partyId || !cash) && <small className="inl"> - {dueIn} day(s) to due</small>}</span></div><button type="button" className="mini-btn" aria-label="Edit number and date" onClick={() => setWhen(true)}>Edit</button></section>}
       <section className="card"><div className="row"><h2 className="part">{phone ? <>Party Name <i>*</i></> : buy ? 'Bill From' : 'Bill To'}</h2>{phone && d.partyId && <small>Current Balance: <b>{money(Math.abs(balance))}</b> {balance < 0 ? <ArrowUp className="out" aria-hidden /> : <ArrowDown className="in" aria-hidden />}</small>}</div>
         <div className="grid">
-          <div className="wide">{phone ? <PartyBox name={d.partyId ? d.partyName : cash && !buy ? 'Cash Sale' : ''} about={d.partyId ? [d.partyPhone, d.partyGstin].filter(Boolean).join(', ') : cash && !buy ? 'Paid in full now' : undefined} kind={buy ? 'supplier' : 'customer'} cash={!buy} locked={locked} onPick={p => { setCash(!p); pick(p) }} /> : <>
-            {(d.partyId || !buy) && <div className="chosen"><span>{d.partyId ? d.partyName : 'Cash customer'}<small>{d.partyId ? [d.partyPhone, d.partyGstin, STATES[d.stateCode]].filter(Boolean).join(', ') : 'No name needed. They pay the full amount now.'}{!phone && d.partyId && !!der.balance.get(d.partyId) && <em className={der.balance.get(d.partyId)! > 0 ? 'in' : 'out'}>{der.balance.get(d.partyId)! > 0 ? `They owe you ${money(der.balance.get(d.partyId)!)}` : `You owe them ${money(-der.balance.get(d.partyId)!)}`}</em>}</small></span>{d.partyId && !locked && <button type="button" className="btn small" onClick={() => pick()}>Change</button>}</div>}
-            {!d.partyId && !locked && <>{!buy && <p className="or-line">or choose a name, if they will pay later or need a GST bill</p>}<Picker placeholder={buy ? 'Find supplier' : 'Find customer'} createLabel={buy ? 'Add new supplier' : 'Add new customer'} options={people.map(p => ({ id: p.id, name: p.name, meta: p.phone }))} onPick={id => pick(s.parties.find(p => p.id === id))} onCreate={setNewParty} /></>}</>}
+          <div className="wide">{phone ? <PartyBox name={d.partyId ? d.partyName : cash && cashOk ? (type === 'sale' ? 'Cash Sale' : 'Cash customer') : ''} about={d.partyId ? [d.partyPhone, d.partyGstin].filter(Boolean).join(', ') : cash && cashOk ? (type === 'sale' ? 'Paid in full now' : 'Money given back now') : undefined} kind={buy ? 'supplier' : 'customer'} cash={cashOk} locked={locked} onPick={p => { setCash(!p); pick(p) }} /> : <>
+            {(d.partyId || cashOk) && <div className="chosen"><span>{d.partyId ? d.partyName : 'Cash customer'}<small>{d.partyId ? [d.partyPhone, d.partyGstin, STATES[d.stateCode]].filter(Boolean).join(', ') : type === 'sale' ? 'No name needed. They pay the full amount now.' : 'No name needed. You give the money back now.'}{!phone && d.partyId && !!der.balance.get(d.partyId) && <em className={der.balance.get(d.partyId)! > 0 ? 'in' : 'out'}>{der.balance.get(d.partyId)! > 0 ? `They owe you ${money(der.balance.get(d.partyId)!)}` : `You owe them ${money(-der.balance.get(d.partyId)!)}`}</em>}</small></span>{d.partyId && !locked && <button type="button" className="btn small" onClick={() => pick()}>Change</button>}</div>}
+            {!d.partyId && !locked && <>{cashOk && <p className="or-line">{type === 'sale' ? 'or choose a name, if they will pay later or need a GST bill' : 'or choose the name of the customer'}</p>}<Picker placeholder={buy ? 'Find supplier' : 'Find customer'} createLabel={buy ? 'Add new supplier' : 'Add new customer'} options={people.map(p => ({ id: p.id, name: p.name, meta: p.phone }))} onPick={id => pick(s.parties.find(p => p.id === id))} onCreate={setNewParty} /></>}</>}
           </div>
-          {!phone && <Group label="Date"><DateField label="Date" value={d.date} onChange={v => up({ date: v, ...(d.dueDate ? { dueDate: addDays(v, days) } : {}) })} /></Group>}
+          {!phone && numberBox}
+          {!phone && <Group label="Date"><DateField label="Date" value={d.date} onChange={v => up({ date: v, ...(d.dueDate ? { dueDate: addDays(v, dueIn) } : {}) })} /></Group>}
           {buy && <Field label="Number on supplier’s bill"><input value={d.refNo} autoComplete="off" onChange={e => up({ refNo: e.target.value })} /></Field>}
           {!!who?.ship?.length && !buy && <Group label="Deliver to"><Choice label="Deliver to" value={d.shipTo ?? ''} options={[['', 'Billing address', who.address], ...who.ship.map((a): [string, string] => [a, a])]} onChange={v => up({ shipTo: v })} /></Group>}
           {(o.godown || s.godowns.length > 0) && !isNote && type !== 'po' && type !== 'quote' && <Group label={k.stock > 0 ? 'Goods go into' : 'Goods go from'}><Choice label="Godown" value={d.godown ?? ''} options={[['', 'Main location'], ...s.godowns.map((g): [string, string] => [g.id, g.name])]} onChange={v => up({ godown: v })} /></Group>}
         </div>
+        {edit && already > 0 && <p className="note">{already > c.total ? d.partyId ? `${money(already)} is already paid. The extra ${money(already - c.total)} stays as an advance for ${d.partyName}.` : `${money(already)} was paid. ${money(already - c.total)} is counted as given back.` : `${money(already)} is already paid on this bill, and stays on it. If you change the name, the money moves to the new name.`}</p>}
         {type === 'sale' && !!who?.creditLimit && (der.balance.get(who.id) ?? 0) + left - pay > who.creditLimit && !edit && <p className="note bad">With this bill, {who.name} will owe {money((der.balance.get(who.id) ?? 0) + left - pay)}. The credit limit is {money(who.creditLimit)}.</p>}
         {d.taxed && d.interstate && <p className="note">{STATES[d.stateCode]} is outside your state, so this uses IGST.</p>}
       </section>
@@ -183,14 +193,14 @@ export function DocForm({ type, edit, from = '', party = '' }: { type: DocType; 
       </section>
 
       {k.pay && c.total > 0 && <section className="card"><h2 className="part">Payment</h2>
-        {already > 0 && <p className="sub">{money(already)} is already recorded on this. {money(left)} is left.</p>}
-        {ask && <Seg label="How much is paid?" value={how} options={[['full', say.pays[0]], ['part', say.pays[1]], ['later', already ? 'Nothing more now' : say.pays[2]]]} onChange={setHow} />}
-        {walkIn && <p className="sub">Take {money(left)} now.</p>}
+        {already + cleared > 0 && <p className="sub">{money(already + cleared)} is already recorded on this. {money(left)} is left.</p>}
+        {ask && <Seg label="How much is paid?" value={how} options={[['full', say.pays[0]], ['part', say.pays[1]], ['later', already + cleared ? 'Nothing more now' : say.pays[2]]]} onChange={setHow} />}
+        {walkIn && left > 0 && <p className="sub">{type === 'sale' ? 'Take' : 'Give back'} {money(left)} now.</p>}
         {points > 0 && <div className="grid"><Field label="Use reward points" hint={`${who!.name} can use up to ${points}. 1 point = ₹1`}><NumInput value={used} onChange={v => setPts(Math.max(0, Math.floor(v)))} /></Field></div>}
         <div className="grid">
           {ask && how === 'part' && <Field label="How much?"><NumInput moneyValue aria-label="How much was paid" value={paid} onChange={setPaid} /></Field>}
           {left > 0 && (walkIn || how === 'full' || how === 'part') && <PayWith value={way} onChange={setWay} />}
-          {ask && !isReturn && (how === 'part' || how === 'later') && <Group label={buy ? 'You will pay the rest by' : 'They will pay the rest by'}><DateField label="Pay by" none="No fixed date" value={d.dueDate} onChange={v => up({ dueDate: v })} /></Group>}
+          {ask && (type === 'sale' || type === 'purchase') && (how === 'part' || how === 'later') && <Group label={buy ? 'You will pay the rest by' : 'They will pay the rest by'}><DateField label="Pay by" none="No fixed date" value={d.dueDate} onChange={v => up({ dueDate: v })} /></Group>}
         </div></section>}
 
       {(!phone || full) && !isNote && type !== 'quote' && type !== 'po' && <Fold title="Transport" about={d.transport?.name || 'Transporter, LR number and vehicle'} open={!!d.transport}><TransportFields value={d.transport} onChange={transport => up({ transport })} /></Fold>}
@@ -212,10 +222,10 @@ export function DocForm({ type, edit, from = '', party = '' }: { type: DocType; 
         {!edit && <button type="button" className="btn again" onClick={() => save(true)}>Save and new</button>}<button className="btn primary big">{type === 'sale' && !edit ? 'Generate Bill' : 'Save'}</button></div>}
     </Form>
     {newParty !== null && <PartyForm kind={buy ? 'supplier' : 'customer'} name={newParty} onClose={() => setNewParty(null)} onSaved={id => pick(getState().parties.find(p => p.id === id))} />}
-    {items && <AddItems lines={d.lines} total={c.total} sale={type === 'sale' && !edit} price={i => (buy ? i.purchasePrice : priceFor(i, d.partyId, 1))} stock={st} onAdd={addItem} onEdit={i => setEditing(i.id)} onQty={(id, v) => { const at = d.lines.findIndex(l => l.itemId === id); if (v > 0) setQty(at, v); else up({ lines: d.lines.filter((_, j) => j !== at) }) }} onCreate={setNewItem} onSave={() => save()} onClose={() => setItems(false)} />}
+    {items && <AddItems lines={d.lines} total={c.total} sale={type === 'sale' && !edit} price={i => (buy ? i.purchasePrice : priceFor(i, d.partyId, 1))} stock={st} onAdd={addItem} onEdit={i => setEditing(i.id)} onQty={(id, v) => { const at = d.lines.findIndex(l => l.itemId === id); setQty(at, v) }} onRemove={id => up({ lines: d.lines.filter(l => l.itemId !== id) })} onCreate={setNewItem} onSave={() => save()} onClose={() => setItems(false)} />}
     {editing && d.lines.map((l, i) => l.itemId === editing && <Modal key={i} title={l.name} onClose={() => setEditing('')}><div className="grid"><Group label={`Quantity (${unitWord(l.unit)})`}><Stepper name={l.name} value={l.qty} onChange={v => setQty(i, v)} /></Group><Field label="Price"><NumInput moneyValue value={l.rate} onChange={v => line(i, { rate: v })} /></Field></div>{detail(l, i)}
       <div className="modal-foot"><button type="button" className="btn danger" onClick={() => { setEditing(''); up({ lines: d.lines.filter((_, j) => j !== i) }) }}>Remove</button><button type="button" className="btn primary" onClick={() => setEditing('')}>Done, {money(c.lines[i].total)}</button></div></Modal>)}
-    {when && <Modal title="Date and due date" onClose={() => setWhen(false)}><div className="grid"><Group label="Date" wide><DateField label="Date" value={d.date} onChange={v => up({ date: v, ...(d.dueDate ? { dueDate: addDays(v, dueIn) } : {}) })} /></Group>{(type === 'sale' || type === 'purchase') && <><Field label="Days to pay"><NumInput value={dueIn} onChange={v => up({ dueDate: addDays(d.date, Math.max(0, Math.floor(v))) })} /></Field><Group label="Due date"><DateField label="Due date" none="No fixed date" value={d.dueDate} onChange={v => up({ dueDate: v })} /></Group></>}</div><p className="sub">The number is given when you save.</p><div className="modal-foot"><button type="button" className="btn primary big" onClick={() => setWhen(false)}>Done</button></div></Modal>}
+    {when && <Modal title="Edit number and date" onClose={() => setWhen(false)}><div className="grid"><div className="wide">{numberBox}</div><Group label="Date" wide><DateField label="Date" value={d.date} onChange={v => up({ date: v, ...(d.dueDate ? { dueDate: addDays(v, dueIn) } : {}) })} /></Group>{(type === 'sale' || type === 'purchase') && <><Field label="Days to pay"><NumInput value={dueIn} onChange={v => up({ dueDate: addDays(d.date, Math.max(0, Math.floor(v))) })} /></Field><Group label="Due date"><DateField label="Due date" none="No fixed date" value={d.dueDate} onChange={v => up({ dueDate: v })} /></Group></>}</div><div className="modal-foot"><button type="button" className="btn primary big" onClick={() => setWhen(false)}>Done</button></div></Modal>}
     {quick && <Modal title="Quick Invoice Settings" onClose={() => setQuick(false)}><BillBoxes /><div className="modal-foot"><button type="button" className="btn primary big" onClick={() => setQuick(false)}>Done</button></div></Modal>}
     {leave && <Modal title="Leave without saving?" onClose={() => setLeave(false)}><p>What you typed on this bill will be lost.</p><div className="modal-foot"><button type="button" className="btn danger" onClick={() => goBack(edit ? `#/doc/${edit.id}` : `#/docs/${type}`, true)}>Leave</button><button type="button" className="btn primary" onClick={() => setLeave(false)}>Keep working</button></div></Modal>}
     {newItem !== null && <ItemForm name={newItem} onClose={() => setNewItem(null)} onSaved={addItem} />}

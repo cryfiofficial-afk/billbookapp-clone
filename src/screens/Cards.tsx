@@ -1,15 +1,16 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { CalendarClock, ClipboardList, FileMinus2, FileOutput, FilePlus2, FileText, MessageCircle, Plus, ReceiptIndianRupee, Share2, ShoppingCart, Truck, Undo2, Wallet, Zap } from 'lucide-react'
-import { staffMode, useStore } from '../store.ts'
+import { getState, staffMode, useStore } from '../store.ts'
 import { Badge, Modal } from '../ui.tsx'
 import { DOC, titled } from '../domain/types.ts'
 import type { Business, Doc, Expense, Payment, State } from '../domain/types.ts'
 import { calc } from '../domain/calc.ts'
 import { derive, statusOf } from '../domain/ledger.ts'
-import { money, niceDate, today } from '../domain/util.ts'
-import { PaymentForm, Receipt } from './Money.tsx'
+import { cmp, money, niceDate, today } from '../domain/util.ts'
+import { PaymentForm, Receipt, paidBy } from './Money.tsx'
 import { shareBill } from './Share.tsx'
+import { payTo } from './DocView.tsx'
 
 const hue = (n: string) => [...n].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 997, 7) % 7
 export const Letter = ({ name, picture, round, tint }: { name: string; picture?: string; round?: boolean; tint?: boolean }) => picture ? <img className="letter" src={picture} alt="" /> : <i className={`letter${round ? ' round' : ''}${tint ? ` t${hue(name)}` : ''}`} aria-hidden>{(name.trim()[0] ?? '?').toUpperCase()}</i>
@@ -18,7 +19,7 @@ const days = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)
 export const dueText = (due: string, now: string) => { const n = days(now, due), d = (x: number) => `${x} ${x === 1 ? 'day' : 'days'}`; return n > 0 ? `${d(n)} to due` : n < 0 ? `${d(-n)} overdue` : 'Due today' }
 const dueSoon = (due: string, now: string) => days(now, due) <= 1
 /** Asks for the money of one bill. The link opens the bill, with a UPI pay button. */
-export const askPay = (d: Doc, b: Business, due: number) => shareBill(d, b, due, `Hello ${d.partyName}, ${money(due)} is due to ${b.name} for ${DOC[d.type].simple.toLowerCase()} ${d.number}, ${niceDate(d.date)}.${b.upi ? ` You can pay by UPI to ${b.upi}.` : ''} Thank you.`)
+export const askPay = (d: Doc, shop: Business, due: number) => { const b = { ...shop, ...payTo(shop, d, getState().accounts) }; return shareBill(d, b, due, `Hello ${d.partyName}, ${money(due)} is due to ${b.name} for ${DOC[d.type].simple.toLowerCase()} ${d.number}, ${niceDate(d.date)}.${b.upi ? ` You can pay by UPI to ${b.upi}.` : ''} Thank you.`) }
 
 export function DocCard({ d, party = true }: { d: Doc; party?: boolean }) {
   const s = useStore(), now = today(), left = derive(s).due.get(d.id) ?? 0, k = DOC[d.type], [pay, setPay] = useState(false), open = !d.cancelled && !!k.pay && left > 0, no = `${titled(d.type)} #${d.number}`
@@ -31,20 +32,28 @@ export function DocCard({ d, party = true }: { d: Doc; party?: boolean }) {
 export function PayCard({ list, party = true }: { list: Payment[]; party?: boolean }) {
   const [open, set] = useState(false), p = list[0], no = `${p.dir === 'in' ? 'Received Payment' : 'Paid Payment'} #${p.number}`
   const when = <small>{niceDate(p.date)}</small>, sum = <b className="amt">{money(list.reduce((a, x) => a + x.amount, 0))}</b>
-  return <li className="deal"><button type="button" className="row-btn stack" onClick={() => set(true)}><b className="two">{party ? p.partyName : no}</b><span className="row">{party ? <small className="no">{no}</small> : when}{sum}</span><span className="row">{party ? when : <small />}<small>{p.mode}</small></span></button>
+  return <li className="deal"><button type="button" className="row-btn stack" onClick={() => set(true)}><b className="two">{party ? p.partyName : no}</b><span className="row">{party ? <small className="no">{no}</small> : when}{sum}</span><span className="row">{party ? when : <small />}<small>{paidBy(list)}</small></span></button>
     <div className="deal-acts end"><button type="button" onClick={() => set(true)}><Share2 aria-hidden />Send Receipt</button></div>{open && <Receipt list={list} onClose={() => set(false)} />}</li>
 }
 export const ExpenseCard = ({ e }: { e: Expense }) => <li className="deal"><a className="stack" href="#/expenses"><b className="two">{e.category}</b><span className="row"><small className="no">Expense{e.number && ` #${e.number}`}</small><b className="amt">{money(e.amount)}</b></span><small>{niceDate(e.date)}</small></a></li>
 /** Payments of one number together, in the order they were made. */
-export const byNumber = (list: Payment[]) => { const m = new Map<string, Payment[]>(); for (const p of list) m.set(p.number, [...(m.get(p.number) ?? []), p]); return [...m.values()] }
+export const byNumber = (list: Payment[]) => { const m = new Map<string, Payment[]>(); for (const p of list) { const l = m.get(p.number); if (l) l.push(p); else m.set(p.number, [p]) } return [...m.values()] }
 export const Deals = ({ list, children }: { list: Doc[]; children?: ReactNode }) => { const [n, set] = useState(40); return <><ul className="deals">{list.slice(0, n).map(d => <DocCard key={d.id} d={d} />)}{children}</ul>{list.length > n && <button type="button" className="btn" onClick={() => set(n + 60)}>Show more</button>}</> }
 
 /** Every bill, payment and expense as cards, newest first. `kind` keeps only one sort. */
-export function allDeals(s: State, kind = '', expenses = true) {
-  const docs = s.docs.filter(x => (kind === 'cancelled' ? x.cancelled : kind ? x.type === kind : true)).map(x => ({ date: x.date, text: `${x.partyName} ${x.number}`, el: <DocCard key={x.id} d={x} /> }))
-  const pays = kind && kind !== 'in' && kind !== 'out' ? [] : byNumber(s.payments.filter(p => (kind ? p.dir === kind : !p.docId || s.docs.find(x => x.id === p.docId)?.date !== p.date))).map(l => ({ date: l[0].date, text: `${l[0].partyName} ${l[0].number}`, el: <PayCard key={l[0].number} list={l} /> }))
-  const costs = expenses && (!kind || kind === 'expense') ? s.expenses.map(e => ({ date: e.date, text: `${e.category} ${e.number ?? ''}`, el: <ExpenseCard key={e.id} e={e} /> })) : []
-  return [...docs, ...pays, ...costs].reverse().sort((a, b) => b.date.localeCompare(a.date))
+export interface Deal { date: string; text: () => string; el: () => ReactNode }
+const deals = new WeakMap<State, Map<string, Deal[]>>()
+export function allDeals(s: State, kind = '', expenses = true): Deal[] {
+  let had = deals.get(s); if (!had) deals.set(s, (had = new Map()))
+  const key = `${kind}|${expenses}`, hit = had.get(key)
+  if (hit) return hit
+  const docs = s.docs.filter(x => (kind === 'cancelled' ? x.cancelled : kind ? x.type === kind : true)).map((x): Deal => ({ date: x.date, text: () => `${x.partyName} ${x.number}`, el: () => <DocCard key={x.id} d={x} /> }))
+  const made = new Map(kind ? [] : s.docs.map(x => [x.id, x.date]))
+  const pays = kind && kind !== 'in' && kind !== 'out' ? [] : byNumber(kind ? s.payments.filter(p => p.dir === kind) : s.payments).filter(l => kind || l.some(p => !p.docId || made.get(p.docId) !== p.date)).map((l): Deal => ({ date: l[0].date, text: () => `${l[0].partyName} ${l[0].number}`, el: () => <PayCard key={l[0].number} list={l} /> }))
+  const costs = expenses && (!kind || kind === 'expense') ? s.expenses.map((e): Deal => ({ date: e.date, text: () => `${e.category} ${e.number ?? ''}`, el: () => <ExpenseCard key={e.id} e={e} /> })) : []
+  const all = [...docs, ...pays, ...costs].reverse().sort((a, b) => cmp(b.date, a.date))
+  had.set(key, all)
+  return all
 }
 /** Rupee with an arrow: money coming in, or going out. */
 const rupee = (d: string) => () => <svg viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={`M2.500 5h10M2.500 9.500h10M3 14h2.200a4.600 4.600 0 0 0 0-9M3 14l6 6${d}`} /></svg>

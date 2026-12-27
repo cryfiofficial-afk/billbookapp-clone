@@ -14,6 +14,9 @@ export const moneyShort = (paise: number) => { const r = Math.abs(paise) / 100, 
 export const stockText = (n: number) => (Number.isInteger(Number(n.toFixed(3))) ? n.toFixed(1) : qtyText(n))
 export const qtyText = (n: number) => String(Number(n.toFixed(3)))
 
+/** Order of two dates (or any plain codes). Much faster than localeCompare on long lists. */
+export const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+
 export const isoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 export const today = () => isoDate(new Date())
 export const addDays = (iso: string, n: number) => { const [y, m, d] = iso.split('-').map(Number); return isoDate(new Date(y, m - 1, d + n)) }

@@ -89,7 +89,9 @@ export interface Adjustment { id: string; date: string; itemId: string; qty: num
 export interface Account { id: string; name: string; opening: number; bank: string; number: string; ifsc: string; upi: string; off?: boolean }
 export interface Godown { id: string; name: string; address: string }
 export interface Move { id: string; date: string; itemId: string; from: string; to: string; qty: number }
-export interface Staff { id: string; name: string; phone: string; type: 'month' | 'day'; salary: number; joined: string; opening: number; off?: boolean }
+export interface Staff { id: string; name: string; phone: string; type: 'month' | 'day'; salary: number; joined: string; opening: number; off?: boolean
+  past?: { until: string; salary: number; type: 'month' | 'day' }[] // earlier pay, for the days before `until`
+}
 export type Mark = 'P' | 'A' | 'H' | 'L' | 'W'
 export interface Attendance { id: string; staffId: string; date: string; mark: Mark; ot: number; in?: string; out?: string }
 export type StaffPayKind = 'salary' | 'advance' | 'bonus' | 'loan' | 'repay' | 'cut'

@@ -48,7 +48,7 @@ export async function loadStore() {
   const load = async () => { const r = await read(); const f = refile(r.next, r.m); state = f.state; meta = f.meta; setSeries(meta?.series ?? '') }
   await load()
   // Another tab saved something: pick it up, so two open tabs cannot overwrite each other.
-  channel.onmessage = async () => { await queue; await load(); emit() }
+  channel.onmessage = async () => { let q; do { q = queue; await q; await load() } while (q !== queue); emit() }
 }
 let onFail: (m: string) => void = () => {}
 export const onSaveError = (f: (m: string) => void) => { onFail = f }

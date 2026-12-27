@@ -1,7 +1,7 @@
 import { DOC, isBack, optOf, settles, stockQty } from './types.ts'
-import type { Account, Adjustment, Attendance, Auto, Every, Godown, Move, Staff, StaffPay, Transport, Doc, DocType, Expense, Item, Mode, Party, Payment, State, Transfer } from './types.ts'
+import type { Line, Account, Adjustment, Attendance, Auto, Every, Godown, Move, Staff, StaffPay, Transport, Doc, DocType, Expense, Item, Mode, Party, Payment, State, Transfer } from './types.ts'
 import { calc, calcBill } from './calc.ts'
-import { addDays, fyOf, isoDate, qtyText, uid } from './util.ts'
+import { cmp, addDays, fyOf, isoDate, qtyText, uid } from './util.ts'
 
 /* ---------- Derived figures. Stock, balances and dues are never stored, so they cannot drift. ---------- */
 export interface Derived {
@@ -65,11 +65,11 @@ export function derive(s: State): Derived {
     if (left !== undefined && left < 0) { due.set(d.id, 0); if (d.partyId) pot(d.partyId)[DOC[d.type].side] -= left }
   }
   const bills = new Map<string, Doc[]>()
-  for (const d of live) if (d.partyId && (due.get(d.id) ?? 0) > 0) bills.set(d.partyId, [...(bills.get(d.partyId) ?? []), d])
+  for (const d of live) if (d.partyId && (due.get(d.id) ?? 0) > 0) { const l = bills.get(d.partyId); if (l) l.push(d); else bills.set(d.partyId, [d]) }
   for (const party of s.parties) {
     const id = party.id, p = pool.get(id) ?? { sale: 0, purchase: 0 }
     if (!bills.has(id)) continue
-    const mine = (bills.get(id) ?? []).sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq)
+    const mine = (bills.get(id) ?? []).sort((a, b) => cmp(a.date, b.date) || a.seq - b.seq)
     const need = (side: string) => mine.filter(d => d.type === side).reduce((a, d) => a + due.get(d.id)!, 0)
     // An opening balance is the oldest bill of all: it uses up credit first, or is itself a credit.
     const inn = p.sale - (party.kind === 'customer' ? party.opening : 0)
@@ -128,11 +128,22 @@ const put = <T extends { id: string }>(list: T[], x: T) => list.some(y => y.id =
 let series = ''
 export const setSeries = (s: string) => { series = s }
 
+const numberHead = (s: State, type: DocType, fy: string) => `${optOf(s.business).prefix[type] || DOC[type].prefix}/${fy}/`
 export function nextNumber(s: State, type: DocType, date: string) {
   const fy = fyOf(date)
-  const used = s.docs.filter(d => d.type === type && d.fy === fy && (d.series ?? '') === series).map(d => d.seq)
-  const seq = used.length ? Math.max(...used) + 1 : type === 'sale' && !series ? s.business?.startNo || 1 : 1
-  return { fy, seq, series, number: `${optOf(s.business).prefix[type] || DOC[type].prefix}/${fy}/${series}${String(seq).padStart(3, '0')}` }
+  const same = s.docs.filter(d => d.type === type && d.fy === fy), used = same.filter(d => (d.series ?? '') === series).map(d => d.seq), taken = new Set(same.map(d => d.number)), head = numberHead(s, type, fy)
+  let seq = used.length ? Math.max(...used) + 1 : type === 'sale' && !series ? s.business?.startNo || 1 : 1
+  const made = () => `${head}${series}${String(seq).padStart(3, '0')}`
+  while (taken.has(made())) seq++ // a number typed by hand is never given twice
+  return { fy, seq, series, number: made() }
+}
+/** A bill number typed by hand. When it follows the usual pattern, the next bill counts on from it. */
+function ownNumber(s: State, type: DocType, date: string, typed: string, old?: Doc) {
+  const number = typed.trim().toUpperCase(), fy = fyOf(date)
+  if (!/^[A-Z0-9][A-Z0-9/-]{0,15}$/.test(number)) throw new Error('A bill number can have up to 16 letters, numbers, / and -. No spaces.')
+  if (s.docs.some(d => d.type === type && d.fy === fy && d.number === number && d.id !== old?.id)) throw new Error(`${number} is already used on another ${DOC[type].simple.toLowerCase()}. Type a different number.`)
+  const sr = old ? old.series ?? '' : series, head = numberHead(s, type, fy) + sr, rest = number.startsWith(head) ? number.slice(head.length) : ''
+  return { fy, series: sr, number, seq: /^\d{1,9}$/.test(rest) ? Number(rest) : old ? old.seq : Math.max(0, nextNumber(s, type, date).seq - 1) }
 }
 export const receiptNo = (s: State, dir: 'in' | 'out') => {
   const p = (dir === 'in' ? 'RCT-' : 'PMT-') + series
@@ -154,7 +165,7 @@ export function setTransport(s: State, id: string, t?: Transport): State {
 export type Draft = Omit<Doc, 'id' | 'seq' | 'fy' | 'number' | 'series' | 'convertedTo' | 'cancelled'> & { id?: string }
 
 export interface Pay { amount: number; mode: Mode; acc?: string; disc?: number; pts?: number }
-export function saveDoc(s: State, draft: Draft, given: Pay | Pay[]): { state: State; doc: Doc } {
+export function saveDoc(s: State, draft: Draft, given: Pay | Pay[], typed = ''): { state: State; doc: Doc } {
   const pays = (Array.isArray(given) ? given : [given]).filter(p => settles(p) !== 0), pay = { amount: pays.reduce((a, p) => a + settles(p), 0) }
   const old = draft.id ? s.docs.find(d => d.id === draft.id) : undefined
   if (old?.cancelled) throw new Error('This was cancelled, so it cannot be changed.')
@@ -167,16 +178,20 @@ export function saveDoc(s: State, draft: Draft, given: Pay | Pay[]): { state: St
     if (!(l.disc >= 0 && l.disc <= 100)) throw new Error(`The discount on ${l.name} must be between 0 and 100%.`)
   }
   if (!(draft.disc >= 0 && draft.disc <= 100)) throw new Error('The bill discount must be between 0 and 100%.')
-  if (old && fyOf(draft.date) !== old.fy) throw new Error('This number belongs to another financial year. Cancel it and make a new one instead.')
+  const own = typed.trim() && typed.trim().toUpperCase() !== old?.number ? ownNumber(s, draft.type, draft.date, typed, old) : undefined
+  if (old && !own && fyOf(draft.date) !== old.fy) throw new Error('This date is in another financial year. Change the bill number too, or choose another date.')
   const kind = DOC[draft.type]
   if (!draft.partyId && draft.type !== 'sale' && draft.type !== 'saleReturn') throw new Error(`Choose a ${kind.side === 'sale' ? 'customer' : 'supplier'}.`)
 
   const total = calcBill(draft).total
   const paid = old ? s.payments.filter(p => p.docId === old.id).reduce((a, p) => a + settles(p), 0) : 0
-  if (old && paid && old.partyId !== draft.partyId) throw new Error('Payments are recorded against this bill, so the name on it cannot be changed.')
+  const moved = !!old && old.partyId !== draft.partyId, onIt = old ? s.payments.filter(p => p.docId === old.id) : []
+  if (moved && onIt.some(p => p.pts || s.payments.some(q => q.docId !== old!.id && q.dir === p.dir && q.number === p.number))) throw new Error('One receipt or reward points on this bill also belong to the old name. Remove that payment first, then change the name.')
+  const backs = old ? s.docs.filter(d => d.linkedId === old.id && !d.cancelled && isBack(d.type)) : []
+  if (moved && backs.length) throw new Error(`${backs[0].number} was made on this bill, so the name cannot be changed. Cancel that first.`)
   if (pays.some(p => p.amount < 0 || (p.disc ?? 0) < 0)) throw new Error('The amount cannot be negative.')
-  if (kind.pay && paid + pay.amount > total) throw new Error(paid ? 'Payments already recorded are more than the new total.' : 'The amount paid is more than the total.')
-  if (kind.pay && !draft.partyId && paid + pay.amount !== total) throw new Error('A cash customer must pay in full. To let someone pay later, choose their name.')
+  if (kind.pay && pay.amount > 0 && paid + pay.amount > total) throw new Error('The amount paid is more than the total.')
+  if (kind.pay && !draft.partyId && paid + pay.amount < total) throw new Error('A cash customer must pay in full. To let someone pay later, choose their name.')
 
   if (draft.linkedId && (draft.type === 'saleReturn' || draft.type === 'purchaseReturn')) {
     const src = s.docs.find(d => d.id === draft.linkedId)
@@ -193,15 +208,30 @@ export function saveDoc(s: State, draft: Draft, given: Pay | Pay[]): { state: St
     }
   }
 
+  for (const l of backs.filter(d => DOC[d.type].stock).flatMap(d => d.lines)) {
+    const same = (x: Line) => (x.itemId || x.name) === (l.itemId || l.name), sum = (xs: Line[]) => xs.filter(same).reduce((a, x) => a + stockQty(x), 0)
+    if (sum(draft.lines) < backs.filter(d => DOC[d.type].stock).reduce((a, d) => a + sum(d.lines), 0) - 1e-9) throw new Error(`Some ${l.name} from this bill was already returned, so it cannot be less than that.`)
+  }
+
   const doc: Doc = old
-    ? { ...old, ...draft, id: old.id, transport: tidy(draft.transport) }
-    : { ...draft, transport: tidy(draft.transport), id: draft.id ?? uid(), ...nextNumber(s, draft.type, draft.date), convertedTo: '', cancelled: false }
+    ? { ...old, ...draft, number: old.number, seq: old.seq, fy: old.fy, ...own, id: old.id, transport: tidy(draft.transport) }
+    : { ...draft, transport: tidy(draft.transport), id: draft.id ?? uid(), ...(own ?? nextNumber(s, draft.type, draft.date)), convertedTo: '', cancelled: false }
   let next: State = { ...s, docs: put(s.docs, doc) }
   if (!old && doc.linkedId) next.docs = next.docs.map(d => d.id === doc.linkedId && !DOC[d.type].pay ? { ...d, convertedTo: doc.id } : d)
-  if (kind.pay && pays.length) { const dir = kind.pay, number = receiptNo(s, dir); next.payments = [...s.payments, ...pays.map(p => ({ ...p, id: uid(), dir, number, date: doc.date, partyId: doc.partyId, partyName: doc.partyName, note: '', docId: doc.id }))] }
+  // Money taken for this bill follows it to the right name. On a cash bill it also follows the date.
+  if (old && onIt.length && (moved || (!doc.partyId && old.date !== doc.date)))
+    next.payments = s.payments.map(p => (p.docId === doc.id ? { ...p, partyId: doc.partyId, partyName: doc.partyName, date: doc.partyId ? p.date : doc.date } : p))
+  // A bill made smaller than what was paid: a named party keeps the rest as an advance, a cash buyer got it back.
+  if (kind.pay && !doc.partyId && paid > total) {
+    let over = paid - total
+    next.payments = next.payments.slice().reverse().map(p => { if (p.docId !== doc.id || over <= 0) return p; const cut = Math.min(over, p.amount); over -= cut; return { ...p, amount: p.amount - cut } }).reverse().filter(p => p.docId !== doc.id || settles(p) > 0)
+  }
+  if (kind.pay && pays.length) { const dir = kind.pay, number = receiptNo(s, dir); next.payments = [...next.payments, ...pays.map(p => ({ ...p, id: uid(), dir, number, date: doc.date, partyId: doc.partyId, partyName: doc.partyName, note: '', docId: doc.id }))] }
   if (doc.type === 'purchase') {
     const c = calc(doc), claimsTax = s.business?.reg === 'regular'
     const cost = new Map(doc.lines.map((l, i) => [l.itemId, Math.round((claimsTax ? c.lines[i].taxable : c.lines[i].total) / stockQty(l))]))
+    // Correcting an old purchase must not replace the price of a newer one.
+    for (const d of s.docs) if (d.type === 'purchase' && !d.cancelled && d.id !== doc.id && (d.date > doc.date || (old && d.date === doc.date && d.seq > doc.seq))) for (const l of d.lines) cost.delete(l.itemId)
     next = { ...next, items: next.items.map(i => (cost.has(i.id) ? { ...i, purchasePrice: cost.get(i.id)! } : i)) }
   }
   return { state: next, doc }
@@ -215,7 +245,11 @@ export function cancelDoc(s: State, id: string, reason = ''): State {
   return {
     ...s,
     docs: s.docs.map(x => x.id === id ? { ...x, cancelled: true, ...(reason ? { reason } : {}) } : x.convertedTo === id ? { ...x, convertedTo: '' } : x),
-    payments: d.partyId ? s.payments.map(p => (p.docId === id ? { ...p, docId: '', note: p.note || `Was for ${d.number}` } : p)) : s.payments.filter(p => p.docId !== id),
+    payments: d.partyId ? s.payments.flatMap(p => { // a discount or reward points belong to this bill only, so they are not an advance
+      if (p.docId !== id) return [p]
+      const { disc: _, pts: __, ...rest } = p
+      return settles(rest) > 0 ? [{ ...rest, docId: '', note: p.note || `Was for ${d.number}` }] : []
+    }) : s.payments.filter(p => p.docId !== id),
   }
 }
 
@@ -233,12 +267,29 @@ export function deletePayment(s: State, id: string): State {
   return { ...s, payments: s.payments.filter(p => p.id !== id) }
 }
 
+/** Corrects a saved payment. One number may cover several bills, so only a payment on one line can change its amount. */
+export function editPayment(s: State, ids: string[], x: { date: string; note: string; mode?: Mode; acc?: string; amount?: number; disc?: number; tds?: number }): State {
+  const list = s.payments.filter(p => ids.includes(p.id)), rest = { ...s, payments: s.payments.filter(p => !ids.includes(p.id)) }
+  if (!list.length) throw new Error('This payment is no longer there.')
+  if (!x.date) throw new Error('Choose a date.')
+  const next = list.map((p): Payment => ({ ...p, note: x.note, date: p.partyId ? x.date : p.date, ...(x.mode ? { mode: x.mode, acc: x.mode === 'Cash' ? undefined : x.acc || undefined } : {}),
+    ...(list.length === 1 && p.partyId && x.amount !== undefined ? { amount: x.amount, disc: x.disc || undefined, tds: x.tds || undefined } : {}) }))
+  for (const p of next) {
+    if (p.amount < 0 || (p.disc ?? 0) < 0 || (p.tds ?? 0) < 0) throw new Error('Amounts cannot be negative.')
+    if (!(settles(p) > 0)) throw new Error('Enter an amount above zero.')
+    const was = list.find(y => y.id === p.id)!
+    if (p.docId && settles(p) > settles(was) && settles(p) > (derive(rest).due.get(p.docId) ?? 0)) throw new Error('That is more than what is left to pay on this bill.')
+  }
+  return { ...s, payments: s.payments.map(p => next.find(y => y.id === p.id) ?? p) }
+}
+
 export function saveParty(s: State, p: Party): State {
   if (!p.name.trim()) throw new Error('Enter a name.')
   return { ...s, parties: put(s.parties, { ...p, name: p.name.trim() }) }
 }
 export function deleteParty(s: State, id: string): State {
   if (s.docs.some(d => d.partyId === id) || s.payments.some(p => p.partyId === id)) throw new Error('This name has bills or payments, so it cannot be deleted.')
+  if (s.autos.some(a => a.partyId === id && a.status !== 'stopped')) throw new Error('This name has an automated bill. Stop that first.')
   return { ...s, parties: s.parties.filter(p => p.id !== id) }
 }
 export function saveItem(s: State, i: Item): State {
@@ -250,25 +301,25 @@ export function saveItem(s: State, i: Item): State {
 }
 /** Items that appear on bills are hidden instead of deleted, so old records stay complete. */
 export function removeItem(s: State, id: string): State {
-  const used = s.docs.some(d => d.lines.some(l => l.itemId === id))
+  const used = s.docs.some(d => d.lines.some(l => l.itemId === id)) || s.autos.some(a => a.lines.some(l => l.itemId === id))
   return used
     ? { ...s, items: s.items.map(i => (i.id === id ? { ...i, archived: true } : i)) }
-    : { ...s, items: s.items.filter(i => i.id !== id), adjustments: s.adjustments.filter(a => a.itemId !== id) }
+    : { ...s, items: s.items.filter(i => i.id !== id), adjustments: s.adjustments.filter(a => a.itemId !== id), moves: s.moves.filter(m => m.itemId !== id) }
 }
-export function adjustStock(s: State, a: Omit<Adjustment, 'id'>): State {
+export function adjustStock(s: State, a: Omit<Adjustment, 'id'> & { id?: string }): State {
   if (!a.qty) throw new Error('Enter a quantity to add or remove.')
-  return { ...s, adjustments: [...s.adjustments, { ...a, id: uid() }] }
+  return { ...s, adjustments: put(s.adjustments, { ...a, id: a.id ?? uid() }) }
 }
 export function saveExpense(s: State, e: Omit<Expense, 'id'> & { id?: string }): State {
   if (!(e.amount > 0)) throw new Error('Enter an amount above zero.')
   if (!e.date) throw new Error('Choose a date.')
   return { ...s, expenses: put(s.expenses, { ...e, id: e.id ?? uid() }) }
 }
-export function addTransfer(s: State, t: Omit<Transfer, 'id'>): State {
+export function addTransfer(s: State, t: Omit<Transfer, 'id'> & { id?: string }): State {
   if (t.kind === 'adjust' ? !t.amount : !(t.amount > 0)) throw new Error('Enter an amount above zero.')
   if (!t.date) throw new Error('Choose a date.')
   if (t.kind === 'move' && t.from === t.to) throw new Error('Choose two different accounts.')
-  return { ...s, transfers: [...s.transfers, { ...t, id: uid() }] }
+  return { ...s, transfers: put(s.transfers, { ...t, id: t.id ?? uid() }) }
 }
 
 export interface LedgerRow { date: string; label: string; href: string; debit: number; credit: number; balance: number }
@@ -280,7 +331,7 @@ export function partyLedger(s: State, p: Party): LedgerRow[] {
   }
   for (const x of s.payments) if (x.partyId === p.id)
     rows.push({ date: x.date, label: `${x.dir === 'in' ? 'Payment in' : 'Payment out'} ${x.number} (${x.mode}${x.disc ? ', with discount' : ''}${x.tds ? ', with TDS' : ''})`, href: '', debit: x.dir === 'out' ? settles(x) : 0, credit: x.dir === 'in' ? settles(x) : 0 })
-  rows.sort((a, b) => a.date.localeCompare(b.date))
+  rows.sort((a, b) => cmp(a.date, b.date))
   let bal = p.opening
   return [{ date: '', label: 'Opening balance', href: '', debit: Math.max(0, bal), credit: Math.max(0, -bal), balance: bal }, ...rows.map(r => ({ ...r, balance: (bal += r.debit - r.credit) }))]
 }
@@ -329,10 +380,10 @@ export function saveStaff(s: State, x: Staff): State {
 }
 /** One record per person per day, so two devices marking the same day meet instead of doubling. */
 export const mark = (s: State, a: Omit<Attendance, 'id'>): State => ({ ...s, attendance: put(s.attendance, { ...a, ot: a.mark === 'P' ? a.ot : 0, id: `${a.staffId}-${a.date}` }) })
-export function payStaff(s: State, p: Omit<StaffPay, 'id'>): State {
+export function payStaff(s: State, p: Omit<StaffPay, 'id'> & { id?: string }): State {
   if (!(p.amount > 0)) throw new Error('Enter an amount above zero.')
   if (!p.date) throw new Error('Choose a date.')
-  return { ...s, staffPays: [...s.staffPays, { ...p, id: uid() }] }
+  return { ...s, staffPays: put(s.staffPays, { ...p, id: p.id ?? uid() }) }
 }
 const monthDays = (ym: string) => { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0).getDate() }
 export interface Slip { P: number; A: number; H: number; L: number; W: number; blank: number; ot: number; days: number; earned: number; otPay: number }
@@ -340,17 +391,24 @@ export interface Slip { P: number; A: number; H: number; L: number; W: number; b
 export function paySlip(s: State, p: Staff, ym: string, upto: string): Slip {
   const o = optOf(s.business), n = monthDays(ym), r: Slip = { P: 0, A: 0, H: 0, L: 0, W: 0, blank: 0, ot: 0, days: 0, earned: 0, otPay: 0 }
   const marks = attendanceOf(s)
+  // Someone who left earns nothing after the last day marked, not even weekly offs.
+  if (p.off) { const last = s.attendance.reduce((x, a) => (a.staffId === p.id && a.date > x ? a.date : x), ''); if (last < upto) upto = last }
+  // Days are kept apart by the pay of that time, so a raise does not change older months.
+  const past = [...(p.past ?? [])].sort((a, b) => cmp(a.until, b.until)), pay = new Map<Pick<Staff, 'salary' | 'type'>, { days: number; ot: number }>()
   for (let d = 1; d <= n; d++) {
     const date = `${ym}-${String(d).padStart(2, '0')}`
     if (date > upto || date < p.joined) continue
     const a = marks.get(`${p.id}-${date}`), m = a?.mark ?? (o.weekOff.includes(new Date(`${date}T12:00`).getDay()) ? 'W' : null)
     if (!m) { r.blank++; continue }
     r[m]++; r.ot += a?.ot ?? 0
+    const at = past.find(x => date < x.until) ?? p, sum = pay.get(at) ?? { days: 0, ot: 0 }
+    sum.days += m === 'P' || m === 'L' || (m === 'W' && at.type === 'month') ? 1 : m === 'H' ? 0.5 : 0; sum.ot += a?.ot ?? 0
+    pay.set(at, sum)
   }
-  r.days = r.P + r.L + r.H / 2 + (p.type === 'month' ? r.W : 0)
-  const day = p.type === 'month' ? p.salary / n : p.salary
-  r.otPay = Math.round((day / (o.hours || 8)) * r.ot)
-  r.earned = Math.round(day * r.days) + r.otPay
+  let worked = 0, extra = 0
+  for (const [at, x] of pay) { const day = at.type === 'month' ? at.salary / n : at.salary; r.days += x.days; worked += day * x.days; extra += (day / (o.hours || 8)) * x.ot }
+  r.otPay = Math.round(extra)
+  r.earned = Math.round(worked) + r.otPay
   return r
 }
 const marksMemo = new WeakMap<object, Map<string, Attendance>>()
@@ -377,13 +435,14 @@ const after = (a: Auto) => { let n = 1; while (nthDate(a.start, a.every, n) <= a
 export function saveAuto(s: State, a: Auto): State {
   if (!a.partyId) throw new Error('Choose a customer.')
   if (!a.lines.length) throw new Error('Add at least one item.')
+  for (const l of a.lines) if (!(l.qty > 0)) throw new Error(`Enter a quantity above zero for ${l.name}.`)
   if (a.end && a.end < a.start) throw new Error('The last date is before the first date.')
   return { ...s, autos: put(s.autos, a) }
 }
 /** Makes every bill that has come due. The id is fixed by rule and date, so two devices cannot bill the same day twice. */
-export function runAutos(s: State, on: string): { state: State; made: Doc[] } {
-  const made: Doc[] = []
-  for (const rule of s.autos) {
+export function runAutos(s: State, on: string): { state: State; made: Doc[]; failed: string[] } {
+  const made: Doc[] = [], failed: string[] = []
+  for (const rule of s.autos) try { // one bad rule must not stop the others
     let a = s.autos.find(x => x.id === rule.id)!
     while (a.status === 'active' && a.next <= on && (!a.end || a.next <= a.end)) {
       const p = s.parties.find(x => x.id === a.partyId), id = `${a.id}-${a.next}`, b = s.business!
@@ -395,8 +454,8 @@ export function runAutos(s: State, on: string): { state: State; made: Doc[] } {
       a = { ...a, last: a.next, next: after(a) }
       s = { ...s, autos: put(s.autos, a) }
     }
-  }
-  return { state: s, made }
+  } catch (e) { failed.push(`${rule.partyName}: ${(e as Error).message}`) }
+  return { state: s, made, failed }
 }
 
 /** The price for this party and quantity: special price first, then wholesale, then the usual one. */
@@ -405,6 +464,6 @@ export function priceFor(i: Item, partyId: string, qty: number) {
   return own ?? (i.wholesale && i.wholesaleMin && qty >= i.wholesaleMin ? i.wholesale : i.salePrice)
 }
 export function lastPrices(s: State, partyId: string, itemId: string, side: 'sale' | 'purchase') {
-  return !partyId || !itemId ? [] : s.docs.filter(d => d.type === side && d.partyId === partyId && !d.cancelled).sort((a, b) => b.date.localeCompare(a.date) || b.seq - a.seq)
+  return !partyId || !itemId ? [] : s.docs.filter(d => d.type === side && d.partyId === partyId && !d.cancelled).sort((a, b) => cmp(b.date, a.date) || b.seq - a.seq)
     .flatMap(d => d.lines.filter(l => l.itemId === itemId).map(l => ({ date: d.date, number: d.number, rate: l.rate, inclusive: l.inclusive, unit: l.unit, qty: l.qty }))).slice(0, 5)
 }

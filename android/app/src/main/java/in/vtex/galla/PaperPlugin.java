@@ -240,7 +240,7 @@ public class PaperPlugin extends Plugin {
     public void unlock(PluginCall call) {
         KeyguardManager k = (KeyguardManager) getContext().getSystemService(Context.KEYGUARD_SERVICE);
         Intent ask = k == null ? null : k.createConfirmDeviceCredentialIntent("Galla", "Unlock to see your bills");
-        if (ask == null) call.resolve(new JSObject().put("ok", true));
+        if (ask == null) call.resolve(new JSObject().put("ok", true).put("secure", false));
         else startActivityForResult(call, ask, "unlocked");
     }
 

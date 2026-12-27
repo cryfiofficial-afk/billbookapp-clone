@@ -25,7 +25,7 @@ export const usePhone = () => useSyncExternalStore(f => { narrow.addEventListene
 const TABS = ['#/', '#/parties', '#/items', '#/grow', '#/more'], isForm = (h: string) => /^#\/(new|edit)\/|\/new$/.test(h)
 let trail: string[] = []
 export function visited() {
-  const h = (location.hash || '#/').replace('?print', '')
+  const h = (location.hash || '#/').replace(/\?print(=1)?$/, '')
   if (TABS.includes(h)) trail = [h]
   else if (trail.at(-2) === h) trail.pop()
   else if (trail.at(-1) !== h) trail.push(h)
@@ -68,7 +68,18 @@ export function Toaster() {
     const h = setTimeout(() => set(null), t.bad ? 8000 : 4000)
     return () => clearTimeout(h)
   }, [t])
-  return <div ref={ref} popover="manual" className="toasts" role="status" aria-live="polite">{t && <div key={t.k} className={t.bad ? 'toast bad' : 'toast'}>{t.bad ? <X aria-hidden /> : <Check aria-hidden />}{t.m}</div>}</div>
+  return <><Sure /><div ref={ref} popover="manual" className="toasts" role="status" aria-live="polite">{t && <div key={t.k} className={t.bad ? 'toast bad' : 'toast'}>{t.bad ? <X aria-hidden /> : <Check aria-hidden />}{t.m}</div>}</div></>
+}
+interface Question { title: string; text: string; yes: string; run: () => void; no?: string }
+let askNow: (q: Question) => void = () => {}
+/** Asks before anything is removed for good. */
+export const sure = (title: string, text: string, yes: string, run: () => void) => askNow({ title, text, yes, run })
+/** Before typed work is thrown away. */
+export const leaving = (run: () => void) => askNow({ title: 'Leave without saving?', text: 'What you typed here will be lost.', yes: 'Leave', no: 'Keep working', run })
+function Sure() {
+  const [q, set] = useState<Question | null>(null)
+  useEffect(() => { askNow = set }, [])
+  return q && <Modal title={q.title} onClose={() => set(null)}><p>{q.text}</p><div className="modal-foot"><button type="button" className="btn" onClick={() => set(null)}>{q.no ?? 'No, keep it'}</button><button type="button" className="btn danger" onClick={() => { set(null); q.run() }}>{q.yes}</button></div></Modal>
 }
 /** Runs an action on the latest state and saves it. Rule violations become a message. */
 export function act(fn: (s: State) => State, done?: string): boolean {
@@ -88,10 +99,12 @@ export function Page({ title, sub, back, root, look, tools, actions, children }:
 /** `full` fills a phone screen, with a back arrow like any other screen. */
 export function Modal({ title, onClose, light, full, look, head, children }: { title: string; onClose: () => void; light?: boolean; full?: boolean; look?: string; head?: ReactNode; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => { ref.current?.showModal() }, [])
+  const typed = useRef(false)
+  useEffect(() => { const el = ref.current!, f = (e: Event) => { if ((e.target as HTMLElement).closest('form')) typed.current = true }; el.showModal(); el.addEventListener('input', f); return () => el.removeEventListener('input', f) }, [])
+  const shut = () => { if (typed.current) leaving(onClose); else onClose() }
   // In a portal, so a window opened from inside a form or label is not part of it.
-  return createPortal(<dialog ref={ref} className={[full && 'full', look].filter(Boolean).join(' ') || undefined} aria-label={title} onCancel={e => { if (e.target !== e.currentTarget) return; e.preventDefault(); onClose() }} onKeyDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); if (light && e.target === e.currentTarget) onClose() }}>
-    <div className="sheet-body"><div className="modal-head">{head ?? <h2>{title}</h2>}<button type="button" className="icon-btn" onClick={onClose} aria-label="Close">{full && <ArrowLeft className="only-phone" />}<X /></button></div>{children}</div>
+  return createPortal(<dialog ref={ref} className={[full && 'full', look].filter(Boolean).join(' ') || undefined} aria-label={title} onCancel={e => { if (e.target !== e.currentTarget) return; e.preventDefault(); shut() }} onKeyDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); if (light && e.target === e.currentTarget) shut() }}>
+    <div className="sheet-body"><div className="modal-head">{head ?? <h2>{title}</h2>}<button type="button" className="icon-btn" onClick={shut} aria-label="Close">{full && <ArrowLeft className="only-phone" />}<X /></button></div>{children}</div>
   </dialog>, document.body)
 }
 /** Checks required boxes itself and says what is missing next to the box. */
@@ -128,14 +141,21 @@ export function NumInput({ value, onChange, moneyValue, ...rest }: { value: numb
     onChange={e => { const s = e.target.value.replace(/,/g, ''); if (/^-?\d*\.?\d*$/.test(s)) { set(s); onChange(parse(s)) } }} />
   return moneyValue ? <span className="rupee"><i aria-hidden>₹</i>{box}</span> : box
 }
+/** A number saved when you leave the box, or the screen. An empty box on the way is never saved. */
+export function LateNum({ value, onSave, max = Infinity, moneyValue }: { value: number; onSave: (v: number) => void; max?: number; moneyValue?: boolean }) {
+  const [v, set] = useState(value), now = useRef(() => {})
+  now.current = () => { const n = Math.min(max, Math.abs(v)) || value; if (n !== v) set(n); if (n !== value) onSave(n) }
+  useEffect(() => () => now.current(), [])
+  return <NumInput moneyValue={moneyValue} value={v} onChange={set} onBlur={() => now.current()} />
+}
 /** Password box with our own show button. */
 export function Secret(props: Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'>) {
   const [on, set] = useState(false)
   return <span className="secret"><input {...props} type={on ? 'text' : 'password'} autoCapitalize="none" spellCheck={false} /><button type="button" className="icon-btn" aria-label={on ? 'Hide password' : 'Show password'} onClick={e => { e.preventDefault(); set(!on) }}>{on ? <EyeOff /> : <Eye />}</button></span>
 }
-/** Minus and plus around a number. */
-export function Stepper({ value, onChange, name }: { value: number; onChange: (n: number) => void; name: string }) {
-  return <div className="step"><button type="button" aria-label={`One less ${name}`} onClick={() => onChange(Math.max(0, value - 1))}><Minus /></button><NumInput aria-label={`Quantity of ${name}`} value={value} onChange={onChange} /><button type="button" aria-label={`One more ${name}`} onClick={() => onChange(value + 1)}><Plus /></button></div>
+/** Minus and plus around a number. `onRemove` is for the minus button at 1, so an empty box while typing removes nothing. */
+export function Stepper({ value, onChange, onRemove, name }: { value: number; onChange: (n: number) => void; onRemove?: () => void; name: string }) {
+  return <div className="step"><button type="button" aria-label={`One less ${name}`} onClick={() => (onRemove && value <= 1 ? onRemove() : onChange(Math.max(0, value - 1)))}><Minus /></button><NumInput aria-label={`Quantity of ${name}`} value={value} onChange={onChange} /><button type="button" aria-label={`One more ${name}`} onClick={() => onChange(value + 1)}><Plus /></button></div>
 }
 export function SearchBox({ value, onChange, label }: { value: string; onChange: (s: string) => void; label: string }) {
   return <div className="search"><Search aria-hidden /><input value={value} onChange={e => onChange(e.target.value)} placeholder={label} aria-label={label} autoComplete="off" />{value && <button type="button" className="icon-btn" aria-label="Clear search" onClick={() => onChange('')}><X /></button>}</div>
@@ -157,17 +177,19 @@ export function Choice<T extends string>({ label, value, options, onChange, disa
 const FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 /** Our own calendar. `none` adds a button that clears the date. */
 export function DateField({ label, value, onChange, none, small }: { label: string; value: string; onChange: (iso: string) => void; none?: string; small?: string }) {
-  const [open, setOpen] = useState(false), t = today(), [ym, setYm] = useState((value || t).slice(0, 7))
+  const [open, setOpen] = useState(false), t = today(), [ym, setYm] = useState((value || t).slice(0, 7)), [jump, setJump] = useState<'' | 'year' | 'month'>('')
   const [y, m] = ym.split('-').map(Number), first = new Date(y, m - 1, 1).getDay(), days = new Date(y, m, 0).getDate()
   const move = (n: number) => setYm(isoDate(new Date(y, m - 1 + n, 1)).slice(0, 7))
   const pick = (d: string) => { onChange(d); setOpen(false) }
   const near = value === t ? 'Today, ' : value === addDays(t, -1) ? 'Yesterday, ' : ''
-  return <><button type="button" className={small ? 'mini-btn' : 'pick'} aria-haspopup="dialog" aria-label={`${label}: ${value ? niceDate(value) : none ?? 'choose'}`} onClick={e => { e.preventDefault(); setYm((value || t).slice(0, 7)); setOpen(true) }}>{small ?? <><span>{value ? near + niceDate(value) : none ?? 'Choose a date'}</span><CalendarDays aria-hidden /></>}</button>
+  return <><button type="button" className={small ? 'mini-btn' : 'pick'} aria-haspopup="dialog" aria-label={`${label}: ${value ? niceDate(value) : none ?? 'choose'}`} onClick={e => { e.preventDefault(); setYm((value || t).slice(0, 7)); setJump(''); setOpen(true) }}>{small ?? <><span>{value ? near + niceDate(value) : none ?? 'Choose a date'}</span><CalendarDays aria-hidden /></>}</button>
     {open && <Modal light title={label} onClose={() => setOpen(false)}>
       <div className="chips"><button type="button" onClick={() => pick(t)}>Today</button><button type="button" onClick={() => pick(addDays(t, -1))}>Yesterday</button>{none && <button type="button" onClick={() => pick('')}>{none}</button>}</div>
-      <div className="cal-head"><button type="button" className="icon-btn" aria-label="Previous month" onClick={() => move(-1)}><ChevronLeft /></button><b aria-live="polite">{FULL[m - 1]} {y}</b><button type="button" className="icon-btn" aria-label="Next month" onClick={() => move(1)}><ChevronRight /></button></div>
-      <div className="cal">{['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => <small key={d} aria-hidden>{d}</small>)}
-        {Array.from({ length: days }, (_, i) => { const d = `${ym}-${String(i + 1).padStart(2, '0')}`; return <button type="button" key={d} style={i ? undefined : { gridColumnStart: first + 1 }} aria-label={niceDate(d)} aria-pressed={d === value} className={d === t ? 'now' : ''} onClick={() => pick(d)}>{i + 1}</button> })}</div></Modal>}</>
+      <div className="cal-head"><button type="button" className="icon-btn" aria-label="Previous month" onClick={() => move(-1)}><ChevronLeft /></button><button type="button" className="plain" aria-label={`${FULL[m - 1]} ${y}, change month or year`} onClick={() => setJump(jump ? '' : 'year')}><b aria-live="polite">{FULL[m - 1]} {y}</b><ChevronDown aria-hidden /></button><button type="button" className="icon-btn" aria-label="Next month" onClick={() => move(1)}><ChevronRight /></button></div>
+      {jump === 'year' ? <div className="years">{Array.from({ length: 105 }, (_, i) => Number(t.slice(0, 4)) + 5 - i).map(x => <button type="button" key={x} aria-pressed={x === y} onClick={() => { setYm(`${x}-${ym.slice(5)}`); setJump('month') }}>{x}</button>)}</div>
+      : jump === 'month' ? <div className="years">{FULL.map((x, i) => <button type="button" key={x} aria-pressed={i + 1 === m} onClick={() => { setYm(`${y}-${String(i + 1).padStart(2, '0')}`); setJump('') }}>{x}</button>)}</div>
+      : <div className="cal">{['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => <small key={d} aria-hidden>{d}</small>)}
+        {Array.from({ length: days }, (_, i) => { const d = `${ym}-${String(i + 1).padStart(2, '0')}`; return <button type="button" key={d} style={i ? undefined : { gridColumnStart: first + 1 }} aria-label={niceDate(d)} aria-pressed={d === value} className={d === t ? 'now' : ''} onClick={() => pick(d)}>{i + 1}</button> })}</div>}</Modal>}</>
 }
 export interface Action { l: string; about?: string; I: LucideIcon; href?: string; run?: () => void; danger?: boolean }
 /** Less-used actions, each with a line saying what it does. */
@@ -185,13 +207,13 @@ export const Badge = ({ s }: { s: PayStatus }) => <span className={`badge ${TONE
 
 /** A list that is a table on a computer. Columns marked wide are left out on a phone. */
 export interface Head { h: string; r?: boolean; wide?: boolean }
-export interface Row { id: string; href?: string; run?: () => void; off?: boolean; cells: ReactNode[] }
+export interface Row { id: string; href?: string; run?: () => void; off?: boolean; cells: ReactNode[] | (() => ReactNode[]) }
 export function Grid({ heads, rows, first = 50, cards }: { heads: Head[]; rows: Row[]; first?: number; cards?: boolean }) {
   const [n, setN] = useState(first)
   const c = (i: number) => [heads[i].r ? 'r' : '', heads[i].wide ? 'wide' : ''].join(' ')
   return <><table className={cards ? 'list cards' : 'list'}><thead><tr>{heads.map((h, i) => <th key={i} className={c(i)}>{h.h}</th>)}</tr></thead>
     <tbody>{rows.slice(0, n).map(r => <tr key={r.id} className={r.off ? 'off' : r.href || r.run ? 'tap' : ''} onClick={e => { if ((e.target as HTMLElement).closest('a,button')) return; if (r.href) go(r.href.slice(1)); else r.run?.() }}>
-      {r.cells.map((x, i) => <td key={i} className={c(i)}>{i ? x : r.href ? <a href={r.href}>{x}</a> : r.run ? <button type="button" onClick={r.run}>{x}</button> : x}</td>)}</tr>)}</tbody></table>
+      {(typeof r.cells === 'function' ? r.cells() : r.cells).map((x, i) => <td key={i} className={c(i)}>{i ? x : r.href ? <a href={r.href}>{x}</a> : r.run ? <button type="button" onClick={r.run}>{x}</button> : x}</td>)}</tr>)}</tbody></table>
     {rows.length > n && <button type="button" className="btn" onClick={() => setN(n + 100)}>Show more</button>}</>
 }
 export const Tabs = <T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) => <div className="tabs" role="tablist">{options.map(([v, l]) => <button type="button" role="tab" key={v} aria-selected={v === value} onClick={() => onChange(v)}>{l}</button>)}</div>

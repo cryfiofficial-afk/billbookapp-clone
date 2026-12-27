@@ -6,7 +6,7 @@ import { MODES, optOf, unitWord } from '../domain/types.ts'
 import type { Line, Mode } from '../domain/types.ts'
 import { calcBill } from '../domain/calc.ts'
 import { derive, priceFor, saveDoc } from '../domain/ledger.ts'
-import { money, qtyText } from '../domain/util.ts'
+import { addDays, money, qtyText, today } from '../domain/util.ts'
 import { blank, lineFor, withParty, withQty } from './Docs.tsx'
 import { PartyForm } from './Parties.tsx'
 
@@ -19,12 +19,12 @@ export function Pos() {
   kept = all
   const up = (x: Partial<Cart>) => setAll(a => ({ ...a, carts: a.carts.map((c, i) => (i === a.at ? { ...c, ...x } : c)) }))
   const live = s.items.filter(i => !i.archived), cats = [...new Set(live.map(i => i.category))].filter(Boolean), party = s.parties.find(p => p.id === cart.partyId), item = (id: string) => s.items.find(i => i.id === id)
-  const draft = { ...blank('sale', b), ...(party ? withParty(party, b) : { dueDate: '' }), lines: cart.lines, disc: cart.disc }, total = calcBill(draft).total
+  const draft = { ...blank('sale', b), ...(party ? { ...withParty(party, b), dueDate: addDays(today(), party.creditDays || b.dueDays) } : { dueDate: '' }), lines: cart.lines, disc: cart.disc }, total = calcBill(draft).total
   const points = party && optOf(b).loyalty ? Math.min(d.points.get(party.id) ?? 0, Math.floor(total / 100)) : 0, pts = Math.min(cart.pts, points), toPay = total - pts * 100
   const split = cart.split, paid = split ? MODES.reduce((a, m) => a + (split[m] ?? 0), 0) : toPay
   const addItem = (id: string) => { const i = live.find(x => x.id === id)!, l = cart.lines.find(x => x.itemId === id); up({ lines: l ? cart.lines.map(x => (x === l ? withQty(l, l.qty + 1, i, cart.partyId) : x)) : [...cart.lines, lineFor(i, 'sale', b, cart.partyId)] }) }
   // Empty while typing a new number is fine; the minus button at 1 takes the item off the bill.
-  const qty = (l: Line, n: number) => up({ lines: n === 0 && l.qty === 1 ? cart.lines.filter(x => x !== l) : cart.lines.map(x => (x === l ? withQty(l, n, item(l.itemId), cart.partyId) : x)) })
+  const qty = (l: Line, n: number) => up({ lines: cart.lines.map(x => (x === l ? withQty(l, n, item(l.itemId), cart.partyId) : x)) })
   const pick = (id: string) => { const p = getState().parties.find(x => x.id === id); up({ partyId: id, pts: 0, lines: cart.lines.map(l => { const i = item(l.itemId); return i && l.rate === priceFor(i, cart.partyId, l.qty) ? { ...l, rate: priceFor(i, p?.id ?? '', l.qty) } : l }) }) }
   const hold = () => { if (cart.lines.length) setAll(a => ({ carts: [...a.carts, fresh()], at: a.carts.length })); else toast('This bill is empty.', true) }
   const save = (print: boolean) => {
@@ -48,7 +48,7 @@ export function Pos() {
       {cart.lines.length > 0 && <button className="btn primary big tocart" onClick={() => document.querySelector('.cart')?.scrollIntoView({ behavior: 'smooth' })}>See the bill, {money(toPay)}</button>}</section>
     <section className="card cart"><div className="cart-head"><h2>This bill</h2><button className="btn small" onClick={hold}><Pause />Hold<kbd>F8</kbd></button></div>
       {party ? <div className="chosen"><span>{party.name}<small>{party.phone}{points > 0 && ` ${points} points`}</small></span><button className="btn small" onClick={() => pick('')}>Remove</button></div> : <Picker placeholder="Cash customer, or find a name" createLabel="Add new customer" options={s.parties.filter(p => p.kind === 'customer' && !p.off).map(p => ({ id: p.id, name: p.name, meta: p.phone }))} onPick={pick} onCreate={setAdd} />}
-      {cart.lines.length ? <><ul className="rows">{cart.lines.map(l => { const i = item(l.itemId), short = i?.kind === 'product' && l.qty > (d.stock.get(l.itemId) ?? 0); return <li key={l.itemId}><span>{l.name}<small className={short ? 'out' : ''}>{short ? `Only ${qtyText(d.stock.get(l.itemId) ?? 0)} in stock` : `${money(l.rate)} each`}</small></span><Stepper name={l.name} value={l.qty} onChange={n => qty(l, n)} /></li> })}</ul>
+      {cart.lines.length ? <><ul className="rows">{cart.lines.map(l => { const i = item(l.itemId), short = i?.kind === 'product' && l.qty > (d.stock.get(l.itemId) ?? 0); return <li key={l.itemId}><span>{l.name}<small className={short ? 'out' : ''}>{short ? `Only ${qtyText(d.stock.get(l.itemId) ?? 0)} in stock` : `${money(l.rate)} each`}</small></span><Stepper name={l.name} value={l.qty} onChange={n => qty(l, n)} onRemove={() => up({ lines: cart.lines.filter(x => x !== l) })} /></li> })}</ul>
         <div className="total"><span>Total</span><b>{money(toPay)}</b></div>
         {split ? <div className="grid">{MODES.filter(m => m !== 'Cheque').map(m => <Field key={m} label={m}><NumInput moneyValue value={split[m] ?? 0} onChange={v => up({ split: { ...split, [m]: v } })} /></Field>)}<p className={`wide ${paid === toPay ? 'in' : 'out'}`}>{paid === toPay ? 'All paid' : paid > toPay ? `${money(paid - toPay)} too much` : `${money(toPay - paid)} left${party ? `, ${party.name} pays later` : '. Choose a name if they pay later'}`}</p></div>
           : <><Seg label="Payment mode" value={cart.mode} options={MODES.map(m => [m, m])} onChange={mode => up({ mode })} />

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Ellipsis, HandCoins, House, Plus, Users } from 'lucide-react'
 import { Stack } from './ui.tsx'
 import { onConflict, useCloud } from './cloud.ts'
@@ -21,17 +21,29 @@ import { StaffList, StaffPage } from './screens/Staff.tsx'
 import { Autos, Marketing, Reminders } from './screens/Grow.tsx'
 import { OnlineStore, OrderPage, SharedBill, SharedLedger, SharedShop, UpiLink } from './screens/Share.tsx'
 import { Calculator } from './screens/Calculator.tsx'
-import { lockOn } from './native.ts'
-import { Grow, Lock, More, Settings, Unlock, Welcome } from './screens/Settings.tsx'
+import { lockOn, onReturn } from './native.ts'
+import { Grow, Lock, LockCover, More, Settings, Unlock, Welcome } from './screens/Settings.tsx'
 
 // The five places at the bottom of a phone
 const TABS = [['', 'Dashboard', House], ['parties', 'Parties', Users], ['items', 'Items', Stack], ['grow', 'For You', HandCoins], ['more', 'More', Ellipsis]] as const
 const OWNER = ['reports', 'cash', 'expenses', 'staff', 'settings', 'autos'] // hidden in staff mode
 const parse = () => { const [p, q] = location.hash.replace(/^#\/?/, '').split('?'); return { path: p.split('/'), q: new URLSearchParams(q), key: location.hash } }
 
+/** Shows nothing. Kept apart from App, so the sync every few seconds does not redraw the whole screen. */
+function AutoBills({ at }: { at: string }) {
+  const s = useStore()
+  // Repeating bills are made on opening, after the newest records have arrived from the other devices.
+  const { phase } = useCloud(), ready = !getMeta() || phase !== 'busy', said = useRef('')
+  useEffect(() => {
+    if (!ready || !s.business || !s.autos.length) return
+    try { const r = runAutos(getState(), today()); if (r.state !== getState()) commit(r.state); if (r.failed.length && said.current !== r.failed.join()) { said.current = r.failed.join(); toast(`An automated bill could not be made. ${r.failed[0]}`, true) } else if (r.made.length) toast(`${r.made.length} automated ${r.made.length === 1 ? 'bill was' : 'bills were'} made`) } catch (e) { toast(`An automated bill could not be made. ${(e as Error).message}`, true) }
+  }, [ready, s.autos, at])
+  return null
+}
+
 export function App() {
   const s = useStore()
-  const [r, setR] = useState(parse), [locked, setLocked] = useState(lockOn)
+  const [r, setR] = useState(parse), [locked, setLocked] = useState(lockOn), [cover, setCover] = useState(false)
   useEffect(() => {
     visited()
     const f = () => { visited(); setR(parse()); window.scrollTo(0, 0) }
@@ -40,12 +52,8 @@ export function App() {
     onConflict(n => toast(`${n.slice(0, 3).join(', ')} also changed on another device. That version was kept, so check it.`, true))
     return () => removeEventListener('hashchange', f)
   }, [])
-  // Repeating bills are made on opening, after the newest records have arrived from the other devices.
-  const { phase } = useCloud(), ready = !getMeta() || phase === 'ok' || phase === 'offline'
-  useEffect(() => {
-    if (!ready || !s.business || !s.autos.length) return
-    try { const r = runAutos(getState(), today()); if (r.state !== getState()) commit(r.state); if (r.made.length) toast(`${r.made.length} automated ${r.made.length === 1 ? 'bill was' : 'bills were'} made`) } catch (e) { toast(`An automated bill could not be made. ${(e as Error).message}`, true) }
-  }, [ready, s.autos, r.key])
+  // Away for more than a minute: ask again, on top of the screen, so a half-made bill stays as it was.
+  useEffect(() => onReturn(() => { if (lockOn()) setCover(true) }), [])
   const code = r.path[1] ?? ''
   if (r.path[0] === 'bill') return <><SharedBill key={code} code={code} /><Toaster /></>
   if (r.path[0] === 'ledger') return <><SharedLedger key={code} code={code} /><Toaster /></>
@@ -86,6 +94,6 @@ export function App() {
       {MENU.map(([group, items]) => { const list = items.filter(x => !staff || x[4]); return list.length > 0 && <Fragment key={group}>{group && <h2>{group}</h2>}{list.map(([h, l, I]) => <a key={h} href={`#/${h}`} aria-current={here === h ? 'page' : undefined}><I aria-hidden /><span>{l}</span></a>)}</Fragment> })}
     </nav>
     {!b && TABS.some(t => t[0] === a) && <nav className="tabbar" aria-label="Places">{TABS.map(([h, l, I]) => <a key={h} href={`#/${h}`} aria-current={a === h ? 'page' : undefined}><I aria-hidden />{l}</a>)}</nav>}
-    <main>{screen}</main><Toaster />
+    <main>{screen}</main><AutoBills at={r.key} /><Toaster />{cover && <LockCover onOpen={() => setCover(false)} />}
   </div>
 }
