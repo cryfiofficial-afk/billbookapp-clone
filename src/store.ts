@@ -5,6 +5,8 @@ import { uid } from './domain/util.ts'
 import { markDirty, refile } from './domain/sync.ts'
 import type { Meta } from './domain/sync.ts'
 import { setSeries } from './domain/ledger.ts'
+import { isApp, saveText } from './native.ts'
+import { toast } from './ui.tsx'
 
 // Each collection is one IndexedDB record; only the ones that changed are written.
 let db: IDBDatabase
@@ -116,6 +118,7 @@ export function parseBackup(text: string): State {
   return Object.fromEntries(keys.map(k => [k, d.data![k] ?? []])) as unknown as State
 }
 export function download(name: string, text: string, type: string) {
+  if (isApp) return void saveText(toast, name, text, type)
   const a = document.createElement('a')
   a.href = URL.createObjectURL(new Blob([text], { type }))
   a.download = name

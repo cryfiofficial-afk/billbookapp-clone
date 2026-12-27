@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
+import QRCode from 'qrcode'
 import { MessageCircle, Printer } from 'lucide-react'
 import { useStore } from '../store.ts'
 import { Choice, Empty, Field, Form, Grid, Group, Page, SearchBox, Stepper, go, toast } from '../ui.tsx'
@@ -13,10 +14,11 @@ import { money, niceDate, qtyText, today } from '../domain/util.ts'
 import { waLink } from './Parties.tsx'
 import { Sheet } from './DocView.tsx'
 import { lineFor, startFrom } from './Docs.tsx'
+import { SITE, openLink } from '../native.ts'
 
-const address = async (v: Shared) => `${location.origin}/#/${v.t}/${await toLink(v)}`
+const address = async (v: Shared) => `${SITE}/#/${v.t}/${await toLink(v)}`
 export const copy = async (text: string) => { try { await navigator.clipboard.writeText(text); toast('Copied') } catch { toast('Could not copy. Please try again.', true) } }
-const send = (phone: string, text: string) => { if (!window.open(waLink(phone, text), '_blank', 'noopener')) void 0 }
+const send = (phone: string, text: string) => openLink(toast, waLink(phone, text))
 
 /** The bill, without what the goods cost us or who sold them. */
 export async function billLink(d: Doc, b: Business, due: number) {
@@ -88,4 +90,12 @@ export function OrderPage({ code }: { code: string }) {
   const make = (type: 'sale' | 'quote') => { startFrom({ lines, notes: '', partyId: p?.id ?? '' }); go(`/new/${type}?from=order`) }
   return <Page title={`Order from ${v.w || 'a customer'}`} sub={v.m || undefined} back="#/"><section className="card">{lines.length ? <Grid heads={[{ h: 'Item' }, { h: 'Quantity', r: true }, { h: 'Price', r: true }]} rows={lines.map((l, i) => ({ id: String(i), cells: [l.name, `${qtyText(l.qty)} ${unitWord(l.unit)}`, money(l.rate)] }))} /> : <Empty title="No items found" text="These items are not in your list any more." />}{lines.length < v.i.length && lines.length > 0 && <p className="note">{v.i.length - lines.length} items are not in your list any more, so they are left out.</p>}</section>
     {lines.length > 0 && <div className="actions"><button className="btn primary" onClick={() => make('sale')}>Make sales invoice</button><button className="btn" onClick={() => make('quote')}>Make quotation</button></div>}</Page>
+}
+
+/** The shop's own UPI code, to show at the counter or send. The money goes straight to the shop's bank. */
+export function UpiLink() {
+  const b = useStore().business!, [src, set] = useState('')
+  useEffect(() => { let on = true; if (b.upi) void QRCode.toDataURL(`upi://pay?pa=${encodeURIComponent(b.upi)}&pn=${encodeURIComponent(b.name)}&cu=INR`, { margin: 0, width: 440 }).then(x => { if (on) set(x) }); return () => { on = false } }, [b.upi, b.name])
+  return <Page title="UPI Payment Link" tools={b.upi && <a className="mini-btn" href="#/settings/business">Edit</a>}>{!b.upi ? <section className="card"><Empty title="Add your UPI ID first" text="Then customers can scan and pay you directly."><a className="btn primary" href="#/settings/business">Open settings</a></Empty></section>
+    : <section className="card upi">{src && <img src={src} alt={`UPI QR code of ${b.name}`} />}<b>{b.upi}</b><p className="sub">Scan the QR code using any UPI app</p><button type="button" className="btn primary big" onClick={() => send('', `Pay ${b.name} by UPI.\nUPI ID: ${b.upi}`)}>Share payment link</button></section>}</Page>
 }

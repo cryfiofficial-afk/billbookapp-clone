@@ -6,8 +6,12 @@ export const round = (n: number) => Math.round(Number(n.toFixed(4)))
 const inr = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const inr0 = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 })
 export const num = (paise: number) => inr.format(paise / 100)
-export const money = (paise: number) => (paise < 0 ? '−' : '') + '₹' + (paise % 100 === 0 ? inr0 : inr).format(Math.abs(paise) / 100)
+export const money = (paise: number) => (paise < 0 ? '−' : '') + '₹\u00a0' + (paise % 100 === 0 ? inr0 : inr).format(Math.abs(paise) / 100)
 export const toPaise = (s: string) => { const n = Number(s.replace(/,/g, '')); return Number.isFinite(n) ? round(n * 100) : 0 }
+/** Short money for small boxes: ₹ 1.19 L */
+export const moneyShort = (paise: number) => { const r = Math.abs(paise) / 100, [d, u] = r >= 1e7 ? [1e7, 'Cr'] : [1e5, 'L']; return r < 1e5 ? money(paise) : `${paise < 0 ? '−' : ''}₹\u00a0${Number((r / d).toFixed(2))} ${u}` }
+/** Stock on phone cards, always with a decimal: 50.0 */
+export const stockText = (n: number) => (Number.isInteger(Number(n.toFixed(3))) ? n.toFixed(1) : qtyText(n))
 export const qtyText = (n: number) => String(Number(n.toFixed(3)))
 
 export const isoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`

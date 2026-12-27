@@ -1,2 +1,6 @@
 node_modules
 dist
+*.apk
+
+# Screenshots of other apps, with private details
+*UI Reference.zip

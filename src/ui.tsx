@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, CalendarDays, Check, ImagePlus, ScanLine, ChevronDown, ChevronLeft, ChevronRight, Eye, EyeOff, Minus, Plus, Search, X } from 'lucide-react'
@@ -8,10 +8,46 @@ import { commit, getState } from './store.ts'
 import type { State } from './domain/types.ts'
 import type { PayStatus } from './domain/ledger.ts'
 import { addDays, isoDate, niceDate, toPaise, today } from './domain/util.ts'
+import { isApp, scanCode } from './native.ts'
 
 /* Every control here is our own. Do not use select, date inputs, datalist or the browser's error bubbles in screens. */
 
+/** Three boxes in a pile */
+export const Stack = (p: { 'aria-hidden'?: boolean }) => <svg {...p} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"><path d="M8 3h8v8H8zM2.500 13h8v8h-8zM13.500 13h8v8h-8zM12 3v3M6.500 13v3M17.500 13v3" /></svg>
+
 export const go = (h: string) => { location.hash = h }
+
+/* Phone layout: the same width as in the styles */
+const narrow = matchMedia('(max-width:860px)')
+export const usePhone = () => useSyncExternalStore(f => { narrow.addEventListener('change', f); return () => narrow.removeEventListener('change', f) }, () => narrow.matches)
+
+/* Back goes to the screen before, but never into a form that was already saved. */
+const TABS = ['#/', '#/parties', '#/items', '#/grow', '#/more'], isForm = (h: string) => /^#\/(new|edit)\/|\/new$/.test(h)
+let trail: string[] = []
+export function visited() {
+  const h = (location.hash || '#/').replace('?print', '')
+  if (TABS.includes(h)) trail = [h]
+  else if (trail.at(-2) === h) trail.pop()
+  else if (trail.at(-1) !== h) trail.push(h)
+}
+let guard: (() => boolean) | null = null
+/** While `on`, Back calls `ask` first, so typed work is not lost. */
+export function useGuard(on: boolean, ask: () => void) { useEffect(() => { if (!on) return; const g = () => { ask(); return true }; guard = g; return () => { if (guard === g) guard = null } }, [on]) }
+export function goBack(up = '#/', sure = false) {
+  if (!sure && guard?.()) return
+  const from = trail.pop()
+  while (trail.length && (isForm(trail.at(-1)!) || trail.at(-1) === from)) trail.pop()
+  location.hash = trail.at(-1) ?? up
+}
+/** The phone's Back button. Says false when there is nowhere to go back to. */
+export function phoneBack() {
+  const win = [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].at(-1)
+  if (win) { win.dispatchEvent(new Event('cancel', { cancelable: true })); return true }
+  const h = location.hash || '#/'
+  if (h === '#/') return false
+  if (TABS.includes(h)) go('/'); else goBack(document.querySelector('.back')?.getAttribute('href') ?? '#/')
+  return true
+}
 
 /* Text size, remembered on this device */
 export type Size = 'normal' | 'big' | 'huge'
@@ -39,21 +75,23 @@ export function act(fn: (s: State) => State, done?: string): boolean {
   try { commit(fn(getState())); if (done) toast(done); return true } catch (e) { toast((e as Error).message, true); return false }
 }
 
-export function Page({ title, sub, back, actions, children }: { title: string; sub?: string; back?: string; actions?: ReactNode; children: ReactNode }) {
+/** `actions` are the main buttons: beside the title on a computer, floating at the bottom on a phone. `tools` are small ones that stay at the top. */
+export function Page({ title, sub, back, root, look, tools, actions, children }: { look?: string; title: string; sub?: string; back?: string; root?: boolean; tools?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   useEffect(() => { document.title = `${title} · Galla` }, [title])
-  return <div className="page">
+  return <div className={['page', actions && 'floats', look].filter(Boolean).join(' ')}>
     <header className="head">
-      {back && <a className="back" href={back}><ArrowLeft aria-hidden />Back</a>}
-      <div className="title"><h1>{title}</h1>{sub && <p className="sub">{sub}</p>}</div><SyncChip />{actions && <div className="actions">{actions}</div>}
+      {!root && <a className={back ? 'back' : 'back only-phone'} href={back ?? '#/'} onClick={e => { e.preventDefault(); goBack(back) }}><ArrowLeft aria-hidden /><span>Back</span></a>}
+      <div className="title"><h1>{title}</h1>{sub && <p className="sub">{sub}</p>}</div><SyncChip />{tools && <div className="tools">{tools}</div>}{actions && <div className="actions">{actions}</div>}
     </header>{children}
   </div>
 }
-export function Modal({ title, onClose, light, children }: { title: string; onClose: () => void; light?: boolean; children: ReactNode }) {
+/** `full` fills a phone screen, with a back arrow like any other screen. */
+export function Modal({ title, onClose, light, full, look, head, children }: { title: string; onClose: () => void; light?: boolean; full?: boolean; look?: string; head?: ReactNode; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { ref.current?.showModal() }, [])
   // In a portal, so a window opened from inside a form or label is not part of it.
-  return createPortal(<dialog ref={ref} aria-label={title} onCancel={e => { if (e.target !== e.currentTarget) return; e.preventDefault(); onClose() }} onKeyDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); if (light && e.target === e.currentTarget) onClose() }}>
-    <div className="sheet-body"><div className="modal-head"><h2>{title}</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><X /></button></div>{children}</div>
+  return createPortal(<dialog ref={ref} className={[full && 'full', look].filter(Boolean).join(' ') || undefined} aria-label={title} onCancel={e => { if (e.target !== e.currentTarget) return; e.preventDefault(); onClose() }} onKeyDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); if (light && e.target === e.currentTarget) onClose() }}>
+    <div className="sheet-body"><div className="modal-head">{head ?? <h2>{title}</h2>}<button type="button" className="icon-btn" onClick={onClose} aria-label="Close">{full && <ArrowLeft className="only-phone" />}<X /></button></div>{children}</div>
   </dialog>, document.body)
 }
 /** Checks required boxes itself and says what is missing next to the box. */
@@ -65,20 +103,20 @@ export function Form({ onSave, className, children }: { onSave: () => void; clas
     const box = bad.closest('.field'), say = bad.validity.valueMissing ? 'Please fill this in' : 'Please check this'
     box?.setAttribute('data-bad', say); bad.setAttribute('aria-invalid', 'true')
     bad.addEventListener('input', () => { box?.removeAttribute('data-bad'); bad.removeAttribute('aria-invalid') }, { once: true })
-    bad.focus(); toast(`${box?.querySelector('span')?.textContent ?? 'One box'}: ${say.toLowerCase()}`, true)
+    bad.focus(); toast(`${box?.querySelector('span')?.textContent?.replace('*', '') ?? 'One box'}: ${say.toLowerCase()}`, true)
   }}>{children}</form>
 }
-export function Field({ label, hint, error, wide, children }: { label: string; hint?: string; error?: string; wide?: boolean; children: ReactNode }) {
-  return <label className={wide ? 'field wide' : 'field'}><span>{label}</span>{children}{error ? <small className="err">{error}</small> : hint && <small>{hint}</small>}</label>
+export function Field({ label, hint, error, wide, must, children }: { must?: boolean; label: string; hint?: string; error?: string; wide?: boolean; children: ReactNode }) {
+  return <label className={wide ? 'field wide' : 'field'}><span>{label}{must && <i className="must">*</i>}</span>{children}{error ? <small className="err">{error}</small> : hint && <small>{hint}</small>}</label>
 }
 /** Same look as Field, for controls made of buttons (a label would press the first one). */
 export function Group({ label, hint, wide, children }: { label: string; hint?: string; wide?: boolean; children: ReactNode }) {
   return <div className={wide ? 'field wide' : 'field'}><span>{label}</span>{children}{hint && <small>{hint}</small>}</div>
 }
 /** Extra details, kept out of the way until wanted. */
-export function Fold({ title, about, open: start = false, children }: { title: string; about?: string; open?: boolean; children: ReactNode }) {
+export function Fold({ title, about, icon: Icon, open: start = false, children }: { icon?: LucideIcon; title: string; about?: string; open?: boolean; children: ReactNode }) {
   const [open, set] = useState(start)
-  return <div className={open ? 'fold open' : 'fold'}><button type="button" aria-expanded={open} onClick={() => set(!open)}><span>{title}{about && <small>{about}</small>}</span><ChevronDown aria-hidden /></button>{open && <div className="fold-in">{children}</div>}</div>
+  return <div className={open ? 'fold open' : 'fold'}><button type="button" aria-expanded={open} onClick={() => set(!open)}>{Icon && <Icon aria-hidden className="lead" />}<span>{title}{about && <small>{about}</small>}</span><ChevronDown aria-hidden /></button>{open && <div className="fold-in">{children}</div>}</div>
 }
 /** Keeps what you typed ("12.") while reporting a clean number. */
 export function NumInput({ value, onChange, moneyValue, ...rest }: { value: number; onChange: (n: number) => void; moneyValue?: boolean } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'>) {
@@ -109,22 +147,22 @@ export function Switch({ on, onChange, children }: { on: boolean; onChange: (v: 
   return <button type="button" role="switch" aria-checked={on} className="switch" onClick={() => onChange(!on)}><i aria-hidden /><span>{children}</span></button>
 }
 /** One choice from a list, opened as large rows. Replaces the browser's dropdown. */
-export function Choice<T extends string>({ label, value, options, onChange, disabled }: { label: string; value: T; options: [T, string, string?][]; onChange: (v: T) => void; disabled?: boolean }) {
+export function Choice<T extends string>({ label, value, options, onChange, disabled, face }: { label: string; value: T; options: [T, string, string?][]; onChange: (v: T) => void; disabled?: boolean; face?: ReactNode }) {
   const [open, setOpen] = useState(false), [q, setQ] = useState(''), cur = options.find(o => o[0] === value)
   const close = () => { setOpen(false); setQ('') }
-  return <><button type="button" className="pick" disabled={disabled} aria-haspopup="dialog" aria-label={`${label}: ${cur?.[1] ?? 'choose'}`} onClick={e => { e.preventDefault(); setOpen(true) }}><span>{cur?.[1] ?? 'Choose'}</span><ChevronDown aria-hidden /></button>
+  return <><button type="button" className={face ? 'pill' : 'pick'} aria-pressed={face ? value !== options[0][0] : undefined} disabled={disabled} aria-haspopup="dialog" aria-label={`${label}: ${cur?.[1] ?? 'choose'}`} onClick={e => { e.preventDefault(); setOpen(true) }}>{face ?? <><span>{cur?.[1] ?? 'Choose'}</span><ChevronDown aria-hidden /></>}</button>
     {open && <Modal light title={label} onClose={close}>{options.length > 10 && <SearchBox value={q} onChange={setQ} label="Type to find" />}
       <ul className="choices">{options.filter(o => o[1].toLowerCase().includes(q.trim().toLowerCase())).map(([v, l, about]) => <li key={v}><button type="button" aria-pressed={v === value} ref={el => { if (v === value && !q) el?.scrollIntoView({ block: 'nearest' }) }} onClick={() => { onChange(v); close() }}><span>{l}{about && <small>{about}</small>}</span>{v === value && <Check aria-hidden />}</button></li>)}</ul></Modal>}</>
 }
 const FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 /** Our own calendar. `none` adds a button that clears the date. */
-export function DateField({ label, value, onChange, none }: { label: string; value: string; onChange: (iso: string) => void; none?: string }) {
+export function DateField({ label, value, onChange, none, small }: { label: string; value: string; onChange: (iso: string) => void; none?: string; small?: string }) {
   const [open, setOpen] = useState(false), t = today(), [ym, setYm] = useState((value || t).slice(0, 7))
   const [y, m] = ym.split('-').map(Number), first = new Date(y, m - 1, 1).getDay(), days = new Date(y, m, 0).getDate()
   const move = (n: number) => setYm(isoDate(new Date(y, m - 1 + n, 1)).slice(0, 7))
   const pick = (d: string) => { onChange(d); setOpen(false) }
   const near = value === t ? 'Today, ' : value === addDays(t, -1) ? 'Yesterday, ' : ''
-  return <><button type="button" className="pick" aria-haspopup="dialog" aria-label={`${label}: ${value ? niceDate(value) : none ?? 'choose'}`} onClick={e => { e.preventDefault(); setYm((value || t).slice(0, 7)); setOpen(true) }}><span>{value ? near + niceDate(value) : none ?? 'Choose a date'}</span><CalendarDays aria-hidden /></button>
+  return <><button type="button" className={small ? 'mini-btn' : 'pick'} aria-haspopup="dialog" aria-label={`${label}: ${value ? niceDate(value) : none ?? 'choose'}`} onClick={e => { e.preventDefault(); setYm((value || t).slice(0, 7)); setOpen(true) }}>{small ?? <><span>{value ? near + niceDate(value) : none ?? 'Choose a date'}</span><CalendarDays aria-hidden /></>}</button>
     {open && <Modal light title={label} onClose={() => setOpen(false)}>
       <div className="chips"><button type="button" onClick={() => pick(t)}>Today</button><button type="button" onClick={() => pick(addDays(t, -1))}>Yesterday</button>{none && <button type="button" onClick={() => pick('')}>{none}</button>}</div>
       <div className="cal-head"><button type="button" className="icon-btn" aria-label="Previous month" onClick={() => move(-1)}><ChevronLeft /></button><b aria-live="polite">{FULL[m - 1]} {y}</b><button type="button" className="icon-btn" aria-label="Next month" onClick={() => move(1)}><ChevronRight /></button></div>
@@ -133,25 +171,25 @@ export function DateField({ label, value, onChange, none }: { label: string; val
 }
 export interface Action { l: string; about?: string; I: LucideIcon; href?: string; run?: () => void; danger?: boolean }
 /** Less-used actions, each with a line saying what it does. */
-export function Menu({ label, items }: { label: string; items: Action[] }) {
+export function Menu({ label, items, icon: Icon, lead: Lead }: { label: string; items: Action[]; icon?: LucideIcon; lead?: LucideIcon }) {
   const [open, set] = useState(false)
   if (!items.length) return null
-  return <><button type="button" className="btn" aria-haspopup="dialog" onClick={() => set(true)}>{label}<ChevronDown aria-hidden /></button>
+  return <>{Icon ? <button type="button" className="icon-btn" aria-label={label} aria-haspopup="dialog" onClick={() => set(true)}><Icon /></button> : <button type="button" className="btn" aria-haspopup="dialog" onClick={() => set(true)}>{Lead && <Lead aria-hidden />}{label}{!Lead && <ChevronDown aria-hidden />}</button>}
     {open && <Modal light title={label} onClose={() => set(false)}><ul className="choices">{items.map(({ l, about, I, href, run, danger }) => { const inner = <><I aria-hidden /><span>{l}{about && <small>{about}</small>}</span><ChevronRight aria-hidden /></>
       return <li key={l}>{href ? <a href={href} onClick={() => set(false)}>{inner}</a> : <button type="button" className={danger ? 'danger' : ''} onClick={() => { set(false); run?.() }}>{inner}</button>}</li> })}</ul></Modal>}</>
 }
 export const Empty = ({ title, text, children }: { title: string; text: string; children?: ReactNode }) => <div className="empty">{title && <strong>{title}</strong>}<p>{text}</p>{children}</div>
-const TONE: Record<PayStatus, [string, string]> = { Paid: ['good', 'Paid'], 'Part paid': ['warn', 'Some paid'], Unpaid: ['warn', 'Not paid'], Overdue: ['bad', 'Late'], Cancelled: ['mute', 'Cancelled'], Open: ['info', 'Waiting'], Converted: ['good', 'Bill made'], Issued: ['info', 'Done'] }
+const TONE: Record<PayStatus, [string, string]> = { Paid: ['good', 'Paid'], 'Part paid': ['warn', 'Partially Paid'], Unpaid: ['bad', 'Unpaid'], Overdue: ['bad', 'Overdue'], Cancelled: ['mute', 'Cancelled'], Open: ['open', 'Open'], Converted: ['good', 'Bill made'], Issued: ['info', 'Done'] }
 export const statusWord = (s: PayStatus) => TONE[s][1]
 export const Badge = ({ s }: { s: PayStatus }) => <span className={`badge ${TONE[s][0]}`}>{TONE[s][1]}</span>
 
 /** A list that is a table on a computer. Columns marked wide are left out on a phone. */
 export interface Head { h: string; r?: boolean; wide?: boolean }
 export interface Row { id: string; href?: string; run?: () => void; off?: boolean; cells: ReactNode[] }
-export function Grid({ heads, rows, first = 50 }: { heads: Head[]; rows: Row[]; first?: number }) {
+export function Grid({ heads, rows, first = 50, cards }: { heads: Head[]; rows: Row[]; first?: number; cards?: boolean }) {
   const [n, setN] = useState(first)
   const c = (i: number) => [heads[i].r ? 'r' : '', heads[i].wide ? 'wide' : ''].join(' ')
-  return <><table className="list"><thead><tr>{heads.map((h, i) => <th key={i} className={c(i)}>{h.h}</th>)}</tr></thead>
+  return <><table className={cards ? 'list cards' : 'list'}><thead><tr>{heads.map((h, i) => <th key={i} className={c(i)}>{h.h}</th>)}</tr></thead>
     <tbody>{rows.slice(0, n).map(r => <tr key={r.id} className={r.off ? 'off' : r.href || r.run ? 'tap' : ''} onClick={e => { if ((e.target as HTMLElement).closest('a,button')) return; if (r.href) go(r.href.slice(1)); else r.run?.() }}>
       {r.cells.map((x, i) => <td key={i} className={c(i)}>{i ? x : r.href ? <a href={r.href}>{x}</a> : r.run ? <button type="button" onClick={r.run}>{x}</button> : x}</td>)}</tr>)}</tbody></table>
     {rows.length > n && <button type="button" className="btn" onClick={() => setN(n + 100)}>Show more</button>}</>
@@ -179,7 +217,7 @@ export function PictureField({ label, value, onChange, size = 260 }: { label: st
 }
 /** Camera barcode scanning, on phones whose browser can read barcodes. */
 interface Reader { detect(v: HTMLVideoElement): Promise<{ rawValue: string }[]> }
-const canScan = () => 'BarcodeDetector' in window && !!navigator.mediaDevices
+const canScan = () => isApp || ('BarcodeDetector' in window && !!navigator.mediaDevices)
 function Scanner({ onCode, onClose }: { onCode: (c: string) => void; onClose: () => void }) {
   const ref = useRef<HTMLVideoElement>(null), done = useRef(onCode)
   useEffect(() => {
@@ -209,6 +247,7 @@ export function Picker({ options, onPick, onCreate, placeholder, createLabel, au
     if (i < list.length) onPick(list[i].id); else if (onCreate) onCreate(q.trim()); else return
     setQ(''); setAt(0); setOpen(false)
   }
+  const found = (c: string) => { setScan(false); const o = options.find(x => x.code?.toLowerCase() === c.toLowerCase()); if (o) onPick(o.id); else { setQ(c); toast(`No item has the code ${c}.`, true) } }
   return <div className="picker" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false) }}>
     <Search aria-hidden />
     <input role="combobox" aria-expanded={open} aria-controls={id} aria-activedescendant={open && n ? `${id}-${at}` : undefined} aria-label={placeholder} placeholder={placeholder} value={q} autoFocus={autoFocus} autoComplete="off"
@@ -219,8 +258,8 @@ export function Picker({ options, onPick, onCreate, placeholder, createLabel, au
         else if (e.key === 'Enter') { e.preventDefault(); if (open && n && (k || at)) choose(at) }
         else if (e.key === 'Escape') setOpen(false)
       }} />
-    {options.some(o => o.code) && canScan() && <button type="button" className="icon-btn" aria-label="Scan with camera" onClick={() => setScan(true)}><ScanLine /></button>}
-    {scan && <Scanner onClose={() => setScan(false)} onCode={c => { setScan(false); const o = options.find(x => x.code?.toLowerCase() === c.toLowerCase()); if (o) onPick(o.id); else { setQ(c); toast(`No item has the code ${c}.`, true) } }} />}
+    {options.some(o => o.code) && canScan() && <button type="button" className="icon-btn" aria-label="Scan with camera" onClick={() => { if (isApp) scanCode().then(c => { if (c) found(c) }, e => toast((e as Error).message, true)); else setScan(true) }}><ScanLine /></button>}
+    {scan && <Scanner onClose={() => setScan(false)} onCode={found} />}
     {open && <ul id={id} role="listbox">
       {list.map((o, i) => <li key={o.id} id={`${id}-${i}`} role="option" aria-selected={i === at} onMouseDown={e => { e.preventDefault(); choose(i) }}><span>{o.name}</span><small>{o.meta}</small></li>)}
       {!list.length && <li className="none">{k ? 'Nothing with that name' : 'Nothing here yet'}</li>}

@@ -15,18 +15,19 @@ export interface Business {
 }
 /** Things a shop can switch on. Read them with optOf, which fills in what is missing. */
 export interface Options {
-  layout: 'modern' | 'boxed' | 'compact'
+  layout: 'lined' | 'classic' | 'modern' | 'boxed' | 'compact'
   prefix: Partial<Record<DocType, string>>
   docFields: string[]; itemFields: string[]; partyFields: string[] // names of extra boxes
   po: boolean; eway: boolean; balance: boolean; free: boolean; receiver: boolean; pictures: boolean; lastPrices: boolean
+  hidePhone: boolean; hideEmail: boolean // on printed bills
   mrp: boolean; wholesale: boolean; batch: boolean; serial: boolean; godown: boolean
   loyalty: number // points for every 100 rupees, 0 = off
   hours: number; weekOff: number[] // working day, and weekly holidays (0 = Sunday)
   valueAt: 'buy' | 'sell'
 }
 export const NO_OPTIONS: Options = {
-  layout: 'modern', prefix: {}, docFields: [], itemFields: [], partyFields: [], po: false, eway: false, balance: false, free: false, receiver: false, pictures: false, lastPrices: true,
-  mrp: false, wholesale: false, batch: false, serial: false, godown: false, loyalty: 0, hours: 8, weekOff: [0], valueAt: 'buy',
+  layout: 'lined', prefix: {}, docFields: [], itemFields: [], partyFields: [], po: false, eway: false, balance: false, free: false, receiver: false, pictures: false, lastPrices: true,
+  hidePhone: false, hideEmail: false, mrp: false, wholesale: false, batch: false, serial: false, godown: false, loyalty: 0, hours: 8, weekOff: [0], valueAt: 'buy',
 }
 export const optOf = (b: Business | null): Options => ({ ...NO_OPTIONS, ...b?.opt })
 export interface Party {
@@ -108,6 +109,8 @@ export const emptyState = (): State => ({
   accounts: [], godowns: [], moves: [], staff: [], attendance: [], staffPays: [], autos: [], logs: [],
 })
 
+/** Name with capitals, as in headings: Proforma Invoice */
+export const titled = (t: DocType) => DOC[t].simple.replace(/(^| )\w/g, x => x.toUpperCase())
 export const DOC: Record<DocType, { label: string; plural: string; simple: string; simples: string; prefix: string; pay: 'in' | 'out' | null; stock: -1 | 0 | 1; side: 'sale' | 'purchase' }> = {
   sale: { label: 'Sales invoice', plural: 'Sales invoices', simple: 'Sales invoice', simples: 'Sales Invoices', prefix: 'INV', pay: 'in', stock: -1, side: 'sale' },
   quote: { label: 'Quotation', plural: 'Quotations', simple: 'Quotation', simples: 'Quotations', prefix: 'QTN', pay: null, stock: 0, side: 'sale' },

@@ -1,0 +1,14 @@
+{
+  "appId": "in.vtex.galla",
+  "appName": "Galla",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#ffffff"
+  },
+  "plugins": {
+    "SystemBars": {
+      "style": "LIGHT",
+      "initialViewportFitValueHint": "cover"
+    }
+  }
+}

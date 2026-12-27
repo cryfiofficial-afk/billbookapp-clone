@@ -134,7 +134,7 @@ export function nextNumber(s: State, type: DocType, date: string) {
   const seq = used.length ? Math.max(...used) + 1 : type === 'sale' && !series ? s.business?.startNo || 1 : 1
   return { fy, seq, series, number: `${optOf(s.business).prefix[type] || DOC[type].prefix}/${fy}/${series}${String(seq).padStart(3, '0')}` }
 }
-const receiptNo = (s: State, dir: 'in' | 'out') => {
+export const receiptNo = (s: State, dir: 'in' | 'out') => {
   const p = (dir === 'in' ? 'RCT-' : 'PMT-') + series
   return p + (Math.max(0, ...s.payments.filter(x => x.dir === dir).map(x => x.number.startsWith(p) ? Number(x.number.slice(p.length)) || 0 : 0)) + 1)
 }

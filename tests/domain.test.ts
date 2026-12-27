@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { calcStart, calcValue, press } from '../src/domain/keys.ts'
 import assert from 'node:assert/strict'
 import { emptyState } from '../src/domain/types.ts'
 import type { Item, Line, Party, State } from '../src/domain/types.ts'
@@ -141,7 +142,15 @@ test('sample business reconciles across every report', () => {
 
 test('formats and safety', () => {
   assert.equal(inWords(12345678), 'Rupees One Lakh Twenty Three Thousand Four Hundred Fifty Six and Seventy Eight Paise Only')
-  assert.equal(money(1234567800), '₹1,23,45,678'); assert.equal(fyOf('2027-03-31'), '26-27')
+  assert.equal(money(1234567800), '₹\u00a01,23,45,678'); assert.equal(fyOf('2027-03-31'), '26-27')
   assert.ok(validGstin('27AAPFU0939F1ZV')); assert.ok(!validGstin('27AAPFU0939F1ZW'))
   assert.match(toCsv([{ title: 't', cols: [{ label: 'n' }], rows: [['=1+1']] }]), /'=1\+1/)
+})
+
+test('calculator works left to right, with GST, mark up and grand total', () => {
+  const run = (keys: string) => keys.split(' ').reduce(press, calcStart), v = (k: string) => calcValue(run(k))
+  assert.equal(v('2 + 3 × 4 ='), 20); assert.equal(v('1 0 0 +18%'), 118); assert.equal(v('1 1 8 -18%'), 100)
+  assert.equal(v('2 0 0 + 1 0 %'), 220); assert.equal(v('2 0 0 × 1 0 %'), 20); assert.equal(v('1 0 0 MU 2 0 ='), 125)
+  assert.equal(v('5 × 2 = 3 × 3 = GT'), 19); assert.equal(v('. 1 + . 2 ='), 0.3); assert.equal(run('5 ÷ 0 =').cur, '')
+  assert.equal(v('1 2 3 ⌫'), 12); assert.equal(v('9 + 1 = 5'), 5); assert.equal(run('5 = AC AC').gt, 0)
 })

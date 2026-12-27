@@ -6,7 +6,7 @@ import { addDays, gstinCheckDigit, today, uid } from './util.ts'
 
 export const newBusiness = (): Business => ({
   name: '', phone: '', email: '', address: '', state: '33', gstin: '', reg: 'unregistered', upi: '', bank: '',
-  terms: 'Goods once sold will not be taken back.\nPlease pay by the due date.', signatory: '', startNo: 1, dueDays: 15, openingCash: 0, openingBank: 0, theme: 'ink',
+  terms: 'Goods once sold will not be taken back.\nPlease pay by the due date.', signatory: '', startNo: 1, dueDays: 15, openingCash: 0, openingBank: 0, theme: 'purple',
 })
 
 /** An invented home textile shop with six months of trade. The GSTINs only pass the checksum; they belong to nobody we know of. */

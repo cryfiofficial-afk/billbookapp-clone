@@ -1,16 +1,18 @@
 import { useState } from 'react'
-import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, Landmark, MessageCircle, Pencil, Plus, Printer, SlidersHorizontal, Square, SquareCheckBig, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, Landmark, MessageCircle, Pencil, Plus, Printer, SlidersHorizontal, Square, SquareCheckBig, Trash2 } from 'lucide-react'
 import { useStore } from '../store.ts'
-import { Choice, DateField, Empty, Field, FileButton, Fold, Form, Grid, Group, Menu, Modal, NumInput, Page, Picker, SearchBox, Seg, Switch, act, go, toast } from '../ui.tsx'
+import { Choice, DateField, Empty, Field, FileButton, Fold, Form, Grid, Group, Menu, Modal, NumInput, Page, Picker, SearchBox, Seg, Switch, act, go, toast, usePhone } from '../ui.tsx'
 import { EXPENSE_CATEGORIES, GST_RATES, MODES, settles } from '../domain/types.ts'
-import type { Account, Expense, Mode, Payment } from '../domain/types.ts'
-import { addPayment, addTransfer, deletePayment, derive, payBills, saveAccount, saveExpense } from '../domain/ledger.ts'
+import type { Account, Expense, Mode, Party, Payment } from '../domain/types.ts'
+import { addPayment, addTransfer, deletePayment, derive, payBills, receiptNo, saveAccount, saveExpense } from '../domain/ledger.ts'
 import { expenseTax } from '../domain/reports.ts'
 import { bankFrom } from '../domain/files.ts'
 import type { BankLine } from '../domain/files.ts'
 import { daysBetween, fyOf, inWords, money, niceDate, today, uid, validGstin } from '../domain/util.ts'
 import { RangePick, allTime } from './Reports.tsx'
 import { waLink } from './Parties.tsx'
+import { PartyBox } from './PickParty.tsx'
+import { printPage } from '../native.ts'
 
 export interface Way { mode: Mode; acc: string }
 export const useBanks = (): [string, string][] => { const s = useStore(); return [['', 'Main bank'], ...s.accounts.filter(a => !a.off).map((a): [string, string] => [a.id, a.name])] }
@@ -34,16 +36,30 @@ export function PaymentForm({ dir, partyId = '', docId = '', amount: start, date
     const x = { dir, date, partyId: party, amount, mode: way.mode, note, ...(way.acc && way.mode !== 'Cash' ? { acc: way.acc } : {}), ...(disc ? { disc } : {}), ...(tds ? { tds } : {}) }
     if (act(st => (docId || !picked.length ? addPayment(st, { ...x, docId }) : payBills(st, x, picked)), `${money(amount)} saved`)) { onDone?.(); onClose() }
   }
-  return <Modal title={dir === 'in' ? 'Payment in' : 'Payment out'} onClose={onClose}>
+  const phone = usePhone(), inn = dir === 'in', banks = useBanks(), [off, setOff] = useState(false), [settle, setSettle] = useState(false), [memo, setMemo] = useState(false)
+  const bills = open.length > 0 && <Fold title="Choose which bills this is for" about={picked.length ? `${picked.length} chosen` : 'If you choose none, the oldest unpaid bills are cleared first'}><ul className="choices">{open.map(x => <li key={x.id}><button type="button" aria-pressed={false} onClick={() => tick(x.id)}>{picked.includes(x.id) ? <SquareCheckBig aria-label="Chosen" /> : <Square aria-label="Not chosen" />}<span>{x.number}<small>{niceDate(x.date)}</small></span><b>{money(d.due.get(x.id)!)}</b></button></li>)}</ul></Fold>
+  const cut = <Fold title="Discount or TDS" about="Clears the bill without money"><div className="grid"><Field label={inn ? 'Discount you gave' : 'Discount you got'}><NumInput moneyValue value={disc} onChange={v => setDisc(Math.abs(v))} /></Field><Field label={inn ? 'TDS they cut' : 'TDS you cut'}><NumInput moneyValue value={tds} onChange={v => setTds(Math.abs(v))} /></Field></div>{disc + tds > 0 && <p className="note">{money(amount + disc + tds)} is cleared from the balance.</p>}</Fold>
+  const find = <Picker autoFocus placeholder="Find party" options={s.parties.filter(x => x.kind !== 'transporter').map(x => ({ id: x.id, name: x.name, meta: x.phone }))} onPick={id => { setParty(id); if (start === undefined) setAmount(Math.max(0, (d.balance.get(id) ?? 0) * (inn ? 1 : -1))) }} />
+  const who = (x?: Party) => { if (!x) return; setParty(x.id); setPicked([]); if (start === undefined) setAmount(Math.max(0, (d.balance.get(x.id) ?? 0) * (inn ? 1 : -1))) }
+  if (phone) return <Modal full title={inn ? 'Record Payment In' : 'Record Payment Out'} onClose={onClose}><Form className="strips" onSave={save}>
+    <section className="row"><div><b className="num">{inn ? 'Received Payment' : 'Paid Payment'} #{receiptNo(s, dir)}</b><span>{niceDate(date)}</span></div><DateField label="Date" small="Edit" value={date} onChange={setDate} /></section>
+    <section><div className="row"><h3>Party Name <i>*</i></h3><small>Current Balance: {p && <b>{money(Math.abs(bal))}</b>} {bal * (inn ? 1 : -1) < 0 ? <ArrowUp className="out" aria-hidden /> : <ArrowDown className="in" aria-hidden />}</small></div><PartyBox name={p?.name ?? ''} about={doc && `${doc.number}, ${money(d.due.get(docId) ?? 0)} left to pay`} kind={inn ? 'customer' : 'supplier'} locked={!!partyId} onPick={who} /></section>
+    <section><div className="row"><h3>Amount <i>*</i></h3><label className="grow"><NumInput moneyValue aria-label="Amount" placeholder="" value={amount} onChange={setAmount} /></label></div>
+      {off ? <div className="grid"><Field label={inn ? 'Discount you gave' : 'Discount you got'}><NumInput moneyValue value={disc} onChange={v => setDisc(Math.abs(v))} /></Field><Field label={inn ? 'TDS they cut' : 'TDS you cut'}><NumInput moneyValue value={tds} onChange={v => setTds(Math.abs(v))} /></Field>{disc + tds > 0 && <p className="note wide">{money(amount + disc + tds)} is cleared from the balance.</p>}</div> : <button type="button" className="plain right" onClick={() => setOff(true)}><Plus aria-hidden />Add {inn ? 'Payment In' : 'Payment Out'} Discount</button>}</section>
+    {!doc && <section><div className="row"><b className="sub-h">{inn ? 'Sales Invoice' : 'Purchase Invoice'}</b>{settle ? <small>{picked.length ? `${picked.length} chosen` : 'Oldest are cleared first'}</small> : <button type="button" className="plain" onClick={() => { if (!party) return toast('Choose the party first.', true); if (!open.length) return toast('Nothing is unpaid for this party.'); setSettle(true) }}><Plus aria-hidden />Add Unpaid {inn ? 'Sales' : 'Purchase'} Invoice</button>}</div>
+      {settle && <ul className="choices">{open.map(x => <li key={x.id}><button type="button" aria-pressed={picked.includes(x.id)} onClick={() => tick(x.id)}>{picked.includes(x.id) ? <SquareCheckBig aria-label="Chosen" /> : <Square aria-label="Not chosen" />}<span>{x.number}<small>{niceDate(x.date)}</small></span><b>{money(d.due.get(x.id)!)}</b></button></li>)}</ul>}</section>}
+    <section className="under"><b className="sub-h">Payment Mode</b><Choice label="Payment mode" value={way.mode} options={MODES.map(m => [m, m])} onChange={mode => setWay({ ...way, mode })} />{way.mode !== 'Cash' && banks.length > 1 && <><b className="sub-h">{inn ? 'Received In' : 'Paid From'}</b><Choice label="Bank account" value={way.acc} options={banks} onChange={acc => setWay({ ...way, acc })} /></>}</section>
+    {memo ? <section><Field label="Note"><input autoFocus autoComplete="off" value={note} onChange={e => setNote(e.target.value)} /></Field></section> : <button type="button" className="plain right" onClick={() => setMemo(true)}><Plus aria-hidden />Note</button>}
+    {(party || amount > 0) && <div className="modal-foot stick"><button className="btn primary big">Save</button></div>}</Form></Modal>
+  return <Modal title={inn ? 'Payment in' : 'Payment out'} onClose={onClose}>
     <Form onSave={save}>
       <div className="grid">
         <Group label={dir === 'in' ? 'Who paid you?' : 'Whom did you pay?'} wide>{p ? <div className="chosen"><span>{p.name}<small>{doc ? `${doc.number}, ${money(d.due.get(docId) ?? 0)} left to pay` : bal > 0 ? `${money(bal)} ${dir === 'in' ? 'they have to pay' : 'we have to pay'}` : 'Nothing pending, so this is kept as an advance'}</small></span>{!partyId && <button type="button" className="btn small" onClick={() => { setParty(''); setPicked([]) }}>Change</button>}</div>
-          : <Picker autoFocus placeholder="Find party" options={s.parties.filter(x => x.kind !== 'transporter').map(x => ({ id: x.id, name: x.name, meta: x.phone }))} onPick={id => { setParty(id); if (start === undefined) setAmount(Math.max(0, (d.balance.get(id) ?? 0) * (dir === 'in' ? 1 : -1))) }} />}</Group>
+          : find}</Group>
         <Field label="Amount" wide><NumInput moneyValue value={amount} onChange={setAmount} /></Field><PayWith value={way} onChange={setWay} />
         <Group label="Date"><DateField label="Date" value={date} onChange={setDate} /></Group><Field label="Note"><input autoComplete="off" value={note} onChange={e => setNote(e.target.value)} placeholder="If you want" /></Field>
       </div>
-      {open.length > 0 && <Fold title="Choose which bills this is for" about={picked.length ? `${picked.length} chosen` : 'If you choose none, the oldest unpaid bills are cleared first'}><ul className="choices">{open.map(x => <li key={x.id}><button type="button" aria-pressed={false} onClick={() => tick(x.id)}>{picked.includes(x.id) ? <SquareCheckBig aria-label="Chosen" /> : <Square aria-label="Not chosen" />}<span>{x.number}<small>{niceDate(x.date)}</small></span><b>{money(d.due.get(x.id)!)}</b></button></li>)}</ul></Fold>}
-      <Fold title="Discount or TDS" about="Clears the bill without money"><div className="grid"><Field label={dir === 'in' ? 'Discount you gave' : 'Discount you got'}><NumInput moneyValue value={disc} onChange={v => setDisc(Math.abs(v))} /></Field><Field label={dir === 'in' ? 'TDS they cut' : 'TDS you cut'}><NumInput moneyValue value={tds} onChange={v => setTds(Math.abs(v))} /></Field></div>{disc + tds > 0 && <p className="note">{money(amount + disc + tds)} is cleared from the balance.</p>}</Fold>
+      {bills}{cut}
       <div className="modal-foot"><button className="btn primary">Save</button></div>
     </Form></Modal>
 }
@@ -54,7 +70,7 @@ export function Receipt({ list, onClose }: { list: Payment[]; onClose: () => voi
   const text = `${b.name}\n${inn ? 'We received' : 'We paid'} ${money(total)} ${inn ? 'from' : 'to'} ${p.partyName} on ${niceDate(p.date)} by ${p.mode}.\nReceipt ${p.number}${docs.length ? `\nFor ${docs.join(', ')}` : ''}\nThank you.`
   return <Modal title={p.number} onClose={onClose}><style>{'@page{size:A5 landscape;margin:10mm;@top-left{content:" "}@bottom-left{content:" "}}'}</style>
     <article className="sheet receipt"><h2>{b.name}</h2><p>{b.address}</p><p>{b.phone}</p><h3>{inn ? 'Payment receipt' : 'Payment voucher'}</h3><dl className="facts">{([['Number', p.number], ['Date', niceDate(p.date)], [inn ? 'Received from' : 'Paid to', p.partyName], ['Amount', `${money(total)}. ${inWords(total)}`], ['Mode', p.mode], ['For', docs.join(', ') || 'On account'], ['Discount', disc ? money(disc) : ''], ['TDS', tds ? money(tds) : ''], ['Note', p.note]] as [string, string][]).filter(x => x[1]).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl><div className="sign"><span>For {b.name}</span><i /><small>{b.signatory || 'Authorised signatory'}</small></div></article>
-    <div className="modal-foot noprint">{p.partyId && <button className="btn danger" onClick={() => setAsk(true)}>Delete</button>}<a className="btn wa" target="_blank" rel="noreferrer" href={waLink(party?.phone ?? '', text)}><MessageCircle />WhatsApp</a><button className="btn primary" onClick={() => print()}><Printer />Print</button></div>
+    <div className="modal-foot noprint">{p.partyId && <button className="btn danger" onClick={() => setAsk(true)}>Delete</button>}<a className="btn wa" target="_blank" rel="noreferrer" href={waLink(party?.phone ?? '', text)}><MessageCircle />WhatsApp</a><button className="btn primary" onClick={() => printPage(toast, `Receipt ${p.number}`, 'voucher')}><Printer />Print</button></div>
     {ask && <Modal title={`Delete ${p.number}?`} onClose={() => setAsk(false)}><p>{money(total)} goes back to unpaid for {p.partyName}. You cannot undo this.</p><div className="modal-foot"><button className="btn" onClick={() => setAsk(false)}>No, keep it</button><button className="btn danger" onClick={() => { if (act(st => list.reduce((a, x) => deletePayment(a, x.id), st), 'Payment deleted')) onClose() }}>Yes, delete it</button></div></Modal>}</Modal>
 }
 export function Payments({ dir, open }: { dir: 'in' | 'out'; open?: boolean }) {
