@@ -47,6 +47,18 @@ export const inWords = (paise: number) => {
   return `Rupees ${r ? words(r) : 'Zero'}${p ? ` and ${words(p)} Paise` : ''} Only`
 }
 
+/** The same words the way they print on our own bill: "Four Thousand Rupees". */
+export const inWords2 = (paise: number) => inWords(paise).replace(/^Rupees (.*?)( and .* Paise)? Only$/, (_, n, p = '') => `${n} ${n === 'One' ? 'Rupee' : 'Rupees'}${p}`)
+/** Bank details as rows to print. Understands "Name: value" lines, or one line with an account number and IFSC. */
+export function bankRows(text: string, shop: string): [string, string][] {
+  const lines = text.split('\n').map(x => x.trim()).filter(Boolean), pairs = lines.map(x => x.match(/^([A-Za-z][A-Za-z /.]{1,20}?)\s*:\s*(.+)$/))
+  if (lines.length > 1 && pairs.every(Boolean)) return pairs.map(m => [`${m![1]}:`, m![2]])
+  const ifsc = text.match(/\b[A-Z]{4}0[A-Z0-9]{6}\b/i)?.[0], no = text.match(/\b\d{9,18}\b/)?.[0]
+  if (!ifsc || !no) return []
+  const bank = text.replace(ifsc, '').replace(no, '').replace(/\b(IFSC|A\/C|Account)\b( ?(Code|No|Number)\b)?\.?\s*:?/gi, '').split(/[\n,]+/).map(x => x.replace(/^\s*Bank\s*:/i, '').trim()).filter(Boolean).join(', ')
+  return [['Name:', shop], ['IFSC Code:', ifsc.toUpperCase()], ['Account No:', no], ...(bank ? [['Bank:', bank] as [string, string]] : [])]
+}
+
 export const STATES: Record<string, string> = {
   '01': 'Jammu & Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh', '05': 'Uttarakhand', '06': 'Haryana',
   '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh', '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland',

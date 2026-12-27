@@ -9,13 +9,14 @@ export interface Business {
   upi: string; bank: string; terms: string; signatory: string
   startNo: number; dueDays: number; openingCash: number; openingBank: number
   theme: 'petrol' | 'ink' | 'maroon' | 'blue' | 'green' | 'purple'
+  tagline?: string // printed above the shop name
   pin?: string; pan?: string; logo?: string; sign?: string // pictures are small data URLs
   opt?: Partial<Options>
   sample?: boolean // made-up data, never uploaded
 }
 /** Things a shop can switch on. Read them with optOf, which fills in what is missing. */
 export interface Options {
-  layout: 'lined' | 'classic' | 'modern' | 'boxed' | 'compact'
+  design: 'shop' | 'lined' | 'classic' | 'modern' | 'boxed' | 'compact'
   prefix: Partial<Record<DocType, string>>
   docFields: string[]; itemFields: string[]; partyFields: string[] // names of extra boxes
   po: boolean; eway: boolean; balance: boolean; free: boolean; receiver: boolean; pictures: boolean; lastPrices: boolean
@@ -26,7 +27,7 @@ export interface Options {
   valueAt: 'buy' | 'sell'
 }
 export const NO_OPTIONS: Options = {
-  layout: 'lined', prefix: {}, docFields: [], itemFields: [], partyFields: [], po: false, eway: false, balance: false, free: false, receiver: false, pictures: false, lastPrices: true,
+  design: 'shop', prefix: {}, docFields: [], itemFields: [], partyFields: [], po: false, eway: false, balance: false, free: false, receiver: false, pictures: false, lastPrices: true,
   hidePhone: false, hideEmail: false, mrp: false, wholesale: false, batch: false, serial: false, godown: false, loyalty: 0, hours: 8, weekOff: [0], valueAt: 'buy',
 }
 export const optOf = (b: Business | null): Options => ({ ...NO_OPTIONS, ...b?.opt })

@@ -23,10 +23,10 @@ const send = (phone: string, text: string) => openLink(toast, waLink(phone, text
 /** The bill, without what the goods cost us or who sold them. */
 export async function billLink(d: Doc, shop: Business, due: number) {
   const o = optOf(shop), b = { ...shop, ...payTo(shop, d, getState().accounts), phone: o.hidePhone ? '' : shop.phone, email: o.hideEmail ? '' : shop.email }
-  const { name, phone, email, address: at, state, gstin, reg, upi, bank, terms, signatory, theme, opt } = b
+  const { name, tagline, phone, email, address: at, state, gstin, reg, upi, bank, terms, signatory, theme, opt } = b
   const { staffId, autoId, reason, ...rest } = d
   void staffId; void autoId; void reason
-  return address({ t: 'bill', due, b: { name, phone, email, address: at, state, gstin, reg, upi, bank, terms, signatory, theme, opt: { layout: opt?.layout, mrp: opt?.mrp, receiver: opt?.receiver } as Business['opt'] }, d: { ...rest, lines: d.lines.map(l => ({ ...l, cost: 0 })) } })
+  return address({ t: 'bill', due, b: { name, tagline, phone, email, address: at, state, gstin, reg, upi, bank, terms, signatory, theme, opt: { design: opt?.design, mrp: opt?.mrp, receiver: opt?.receiver } as Business['opt'] }, d: { ...rest, lines: d.lines.map(l => ({ ...l, cost: 0 })) } })
 }
 export async function shareBill(d: Doc, b: Business, due: number, text: string) { send(d.partyPhone, `${text}\n\nSee the bill: ${await billLink(d, b, due)}`) }
 export async function shareLedger(s: { business: Business | null } & Parameters<typeof partyLedger>[0], p: Party) {

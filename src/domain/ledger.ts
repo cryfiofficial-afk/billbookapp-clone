@@ -140,7 +140,9 @@ export function nextNumber(s: State, type: DocType, date: string) {
 /** A bill number typed by hand. When it follows the usual pattern, the next bill counts on from it. */
 function ownNumber(s: State, type: DocType, date: string, typed: string, old?: Doc) {
   const number = typed.trim().toUpperCase(), fy = fyOf(date)
-  if (!/^[A-Z0-9][A-Z0-9/-]{0,15}$/.test(number)) throw new Error('A bill number can have up to 16 letters, numbers, / and -. No spaces.')
+  // GST allows 16 on invoices and notes. A quotation, challan or order is not under that rule.
+  const most = ['sale', 'saleReturn', 'creditNote', 'debitNote', 'purchaseReturn'].includes(type) ? 16 : 24
+  if (!/^[A-Z0-9][A-Z0-9/-]*$/.test(number) || number.length > most) throw new Error(`This number can have up to ${most} letters, numbers, / and -. No spaces.`)
   if (s.docs.some(d => d.type === type && d.fy === fy && d.number === number && d.id !== old?.id)) throw new Error(`${number} is already used on another ${DOC[type].simple.toLowerCase()}. Type a different number.`)
   const sr = old ? old.series ?? '' : series, head = numberHead(s, type, fy) + sr, rest = number.startsWith(head) ? number.slice(head.length) : ''
   return { fy, series: sr, number, seq: /^\d{1,9}$/.test(rest) ? Number(rest) : old ? old.seq : Math.max(0, nextNumber(s, type, date).seq - 1) }

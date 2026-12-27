@@ -177,7 +177,7 @@ export function bankFrom(text: string): BankLine[] {
 /* ---------- Links that carry their own data ---------- */
 // Everything after # stays in the browser, so a shared bill or catalogue never passes through a server.
 export type Shared =
-  | { t: 'bill'; b: Pick<import('./types.ts').Business, 'name' | 'phone' | 'email' | 'address' | 'state' | 'gstin' | 'reg' | 'upi' | 'bank' | 'terms' | 'signatory' | 'theme' | 'opt'>; d: Doc; due: number }
+  | { t: 'bill'; b: Pick<import('./types.ts').Business, 'name' | 'phone' | 'email' | 'address' | 'state' | 'gstin' | 'reg' | 'upi' | 'bank' | 'terms' | 'signatory' | 'tagline' | 'theme' | 'opt'>; d: Doc; due: number }
   | { t: 'shop'; n: string; p: string; i: [name: string, price: number, unit: string, id: string][] }
   | { t: 'order'; i: [id: string, qty: number][]; w: string; m: string }
   | { t: 'ledger'; n: string; w: string; on: string; bal: number; u: string; r: [date: string, label: string, debit: number, credit: number, balance: number][] }

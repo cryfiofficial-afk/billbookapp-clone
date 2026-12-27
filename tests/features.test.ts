@@ -9,7 +9,7 @@ import { REPORTS } from '../src/domain/reports.ts'
 import { bankFrom, einvoiceJson, ewayJson, fromLink, govNeeds, itemsFrom, partiesFrom, readTable, tallyXml, toLink } from '../src/domain/files.ts'
 import { applyRows, eq, newMeta, refile, syncOnce, uploadAll, wired } from '../src/domain/sync.ts'
 import type { Api, Change, Row } from '../src/domain/sync.ts'
-import { gstinCheckDigit } from '../src/domain/util.ts'
+import { bankRows, gstinCheckDigit, inWords2 } from '../src/domain/util.ts'
 
 const g = (s: string) => s + gstinCheckDigit(s)
 const party: Party = { id: 'p', name: 'Kumar', kind: 'customer', phone: '9876543210', gstin: g('33BBBBB1111B1Z'), address: '5 Main Road, Karur 639001', state: '33', opening: 0 }
@@ -137,4 +137,10 @@ test('new lists reach a second device through the old database', async () => {
   const one = box(s, uploadAll(newMeta('o', '', ''), s)), two = box(emptyState(), newMeta('o', '', 'B')); await syncOnce(one, wired(raw)); await syncOnce(two, wired(raw)); assert.ok(eq(one.b.state, two.b.state))
   // A device on the old version stored them all as stock adjustments. After the update they are put right.
   const old = applyRows(emptyState(), newMeta('o', '', 'C'), await raw.pull(0)), r = refile(old.state, old.meta); assert.ok(eq(r.state, s)); const three = box(r.state, r.meta!); await syncOnce(three, wired(raw)); assert.ok(eq(three.b.state, s))
+})
+test('bank details print as rows, words end with Rupees, and a quotation number may be longer', () => {
+  assert.deepEqual(bankRows('Name: Shop\nIFSC Code: SMPL0000001\nAccount No: 1234567890\nBank: Sample, Karur', 'X').map(x => x[1]), ['Shop', 'SMPL0000001', '1234567890', 'Sample, Karur'])
+  assert.deepEqual(bankRows('Sample Bank, A/c 1234567890, IFSC SMPL0000001', 'X'), [['Name:', 'X'], ['IFSC Code:', 'SMPL0000001'], ['Account No:', '1234567890'], ['Bank:', 'Sample Bank']]); assert.deepEqual(bankRows('Ask us', 'X'), [])
+  assert.equal(inWords2(453300), 'Four Thousand Five Hundred Thirty Three Rupees'); assert.match(inWords2(150), /^One Rupee and Fifty Paise$/)
+  const no = 'VTI/QO/26-27/DEC8'; assert.equal(L.saveDoc(base(), draft({ type: 'quote' }), none, no).doc.number, no); assert.throws(() => L.saveDoc(base(), draft(), none, no), /16/)
 })
